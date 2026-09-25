@@ -24,7 +24,8 @@ def dental():
     h = {"Authorization": f"Bearer {tok}"}
     resp = requests.get(f"{API}/businesses", headers=h, timeout=30).json()
     biz = resp["businesses"] if isinstance(resp, dict) else resp
-    return {"token": tok, "user": user, "headers": h, "businesses": biz, "biz_id": biz[0]["id"]}
+    dental_biz = next((b for b in biz if "Bright Smile" in b.get("name", "")), biz[0])
+    return {"token": tok, "user": user, "headers": h, "businesses": biz, "biz_id": dental_biz["id"]}
 
 
 @pytest.fixture(scope="session")
@@ -33,7 +34,8 @@ def bistro():
     h = {"Authorization": f"Bearer {tok}"}
     resp = requests.get(f"{API}/businesses", headers=h, timeout=30).json()
     biz = resp["businesses"] if isinstance(resp, dict) else resp
-    return {"token": tok, "user": user, "headers": h, "businesses": biz, "biz_id": biz[0]["id"]}
+    bistro_biz = next((b for b in biz if "Bistro" in b.get("name", "")), biz[0])
+    return {"token": tok, "user": user, "headers": h, "businesses": biz, "biz_id": bistro_biz["id"]}
 
 
 # ---------- OpenAPI ----------

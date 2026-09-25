@@ -202,7 +202,9 @@ async def _clear() -> None:
     for coll in ["tenants", "users", "sessions", "businesses", "locations",
                  "reviews", "complaints", "approvals", "kpi_points",
                  "ai_memories", "autonomy", "audit_logs", "chat_messages",
-                 "briefings", "weekly_reports"]:
+                 "briefings", "weekly_reports", "alerts",
+                 "monitoring_snapshots", "period_reports", "report_schedules",
+                 "feature_flags"]:
         await db[coll].delete_many({})
 
 
@@ -339,4 +341,30 @@ async def seed_all() -> dict:
         "Bistro 22 Artisanal Kitchen", "Hospitality / Restaurant",
         "owner@bistro22.demo", RESTAURANT_LOCATIONS, RESTAURANT_REVIEWS, RESTAURANT_MEMORY,
     )
-    return {"dental": dental, "bistro": bistro}
+    # Seed Instagram demo comments per tenant
+    from comments import seed_ig_comments, DENTAL_COMMENTS, RESTAURANT_COMMENTS
+    await seed_ig_comments(dental["tenant_id"], dental["business_id"], DENTAL_COMMENTS)
+    await seed_ig_comments(bistro["tenant_id"], bistro["business_id"], RESTAURANT_COMMENTS)
+    # Seed super admin
+    admin = await _seed_super_admin()
+    return {"dental": dental, "bistro": bistro, "super_admin": admin}
+
+
+async def _seed_super_admin() -> dict:
+    """Create a system tenant + super admin user."""
+    admin_email = "admin@locallift.demo"
+    admin_password = "Admin!2026"
+    tenant = Tenant(name="LocalLift System")
+    await db.tenants.insert_one(tenant.to_mongo())
+    user = User(
+        email=admin_email,
+        name="LocalLift Super Admin",
+        picture=None,
+        password_hash=hash_password(admin_password),
+        tenant_id=tenant.id,
+        role="super_admin",
+        auth_providers=["password"],
+    )
+    await db.users.insert_one(user.to_mongo())
+    return {"tenant_id": tenant.id, "user_id": user.id,
+            "email": admin_email, "password": admin_password}

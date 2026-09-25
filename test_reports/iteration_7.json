@@ -1,0 +1,18 @@
+{
+  "summary": "Phase 4 re-verification of iter-6 HIGH bug (legacy alerts missing primary action button). All PASS. Owner login → tenant-switched to Bright Smile Dental (biz_967f542af60d) → 6 alert cards after sync. EVERY visible card now renders exactly 1 badge (AI can fix or Needs you) AND a primary action button with a valid label from the 6-label allow-list — including alerts that in iter-6 lacked action_target/action_label. Server-side backfill in monitoring.list_alerts() + client-side KIND_FALLBACK in Home.jsx AlertCard are both working (belt-and-braces). Deep-link verified: 'Open Approvals inbox' → /approvals. Dismiss decrement precise: 7 → 6 exactly at 800ms. Regression nav clean for /ai-manager /audit /reputation /approvals /reports /settings (0 console errors). Weekly PDF download OK (Bright_Smile_Dental_weekly_report.pdf). Super admin (admin@locallift.demo) lands at /admin with admin-console-page rendered.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "Fix confirmed: backend list_alerts() now backfills can_ai_fix/action_target/action_label from _action_for_kind(kind) for legacy docs, and Home.jsx AlertCard KIND_FALLBACK provides client-side resilience. Both layers verified working — iter-6 regression closed."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "n/a (frontend-only run)", "frontend": "100%"},
+  "test_credentials": "owner@brightsmile.demo / Demo!2026 ; admin@locallift.demo / Admin!2026",
+  "seed_data_creation": "none",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Iter-6 HIGH bug (legacy alerts without primary action button) is fully resolved. All 6 Bright Smile alert cards render 1 badge + 1 valid primary action button. Dismiss decrement is exact N-1 at 800ms with no race. Owner login lands on Raybotix Digital tenant — must switch via data-testid=tenant-option-biz_967f542af60d.",
+  "rca of the issue": "N/A — retest confirmed both server-side backfill (monitoring.list_alerts filling missing fields from _action_for_kind) and frontend KIND_FALLBACK map in AlertCard are functioning. Every visible alert card meets the UI contract."
+}

@@ -1,0 +1,33 @@
+{
+  "summary": "Phase 4 frontend E2E for alert-card enrichment + action deep-linking + dismiss race + regressions. Bright Smile Dental owner login → tenant switched via data-testid=tenant-option-biz_967f542af60d → 6 alert cards after single sync. Severity, badges, and dismiss buttons render correctly. Deep-link works (Open Approvals inbox → /approvals rendered). Dismiss decrement is derived correctly (8→7, no race). Sidebar nav OK for ai-manager/audit/reputation/approvals/reports/settings. Weekly PDF download OK (Raybotix_Digital_weekly_report.pdf). Super admin login → /admin with admin-console-page rendered; tenant list clean of TestTenant-*/TEST_. BUG: 3 of 6 alert cards rendered with 'Needs you' badge have NO alert-action-{id} button (button not rendered when action_target/action_label are missing on the alert doc). These are pre-existing alerts from before Phase 4 that were persisted without can_ai_fix/action_target/action_label. New alerts produced by sync during the same session (with 'AI can fix' badge) all render the primary action button correctly.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "/api/businesses/{id}/alerts", "issue": "Pre-Phase-4 alerts do not include can_ai_fix/action_target/action_label; backend does not backfill these on read → UI falls back to 'Needs you' badge and OMITS the primary action button. Recommend: in monitoring.get_alerts() (or serializer), if action_label/action_target/can_ai_fix are missing, populate them from _action_for_kind(alert.kind) at response time, OR run a one-shot backfill on startup."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Home.jsx AlertCard", "issue": "Primary action button (data-testid=alert-action-{id}) is not rendered when alert.action_label/action_target are missing. Spec requires EVERY visible alert card to have the action button. Frontend should also derive targetPath/label from alert.kind as a fallback so legacy alerts still get a working button.", "selector": "[data-testid^='alert-action-']", "priority": "HIGH"}
+    ],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [],
+  "action_items": [
+    "Backfill can_ai_fix / action_target / action_label for existing Alert docs OR resolve them from kind at serialization time in GET /alerts.",
+    "As a defense-in-depth, also derive targetPath + label from alert.kind on the frontend when the fields are missing, so the primary action button is always rendered."
+  ],
+  "critical_code_review_comments": [
+    "monitoring.get_alerts should apply _action_for_kind() to fill missing fields for legacy documents; otherwise the UI contract 'every card has a primary action' is broken for any tenant with alerts created before Phase 4.",
+    "Home.jsx conditionally renders the action button on alert.action_label truthiness — should fallback to a client-side kind→label map so the UI is resilient."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "n/a (not retested per instructions)", "frontend": "85%"},
+  "test_credentials": "owner@brightsmile.demo / Demo!2026 ; admin@locallift.demo / Admin!2026",
+  "seed_data_creation": "none",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Owner login lands on 'Raybotix Digital' (from earlier signup); MUST switch tenant using data-testid='tenant-option-biz_967f542af60d' (Bright Smile Dental) — clicking the text alone opens dropdown but does not always select. New alerts (created by sync during the session) render correctly with 'AI can fix' + Run AI audit fix / Open Approvals inbox / Draft replies with AI etc. and deep-link to /audit /approvals /reputation. Pre-existing alerts show 'Needs you' badge but NO action button — this is the outstanding bug.",
+  "rca of the issue": "Backend Alert docs written before the Phase-4 _ACTION_MAP change do not contain can_ai_fix/action_target/action_label. GET /alerts returns them as-is, so the frontend AlertCard's `alert.action_target && alert.action_label` guard evaluates false and it renders only the amber 'Needs you' badge with no primary CTA. Mitigation: fill missing fields via _action_for_kind(kind) at read-time or run a backfill; add a client-side fallback keyed on alert.kind."
+}

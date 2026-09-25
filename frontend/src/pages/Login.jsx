@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { Link } from "react-router-dom";
 import { useApp } from "@/lib/store";
 import { Sparkles, ShieldCheck, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -188,6 +189,17 @@ export default function Login() {
                             password:{" "}
                             <span className="text-slate-300">Demo!2026</span>
                         </div>
+                    </div>
+
+                    <div className="mt-6 text-center text-xs text-slate-400">
+                        Don't have an account?{" "}
+                        <Link
+                            to="/register"
+                            data-testid="login-create-account-link"
+                            className="font-semibold text-indigo-300 hover:text-indigo-200"
+                        >
+                            Create account
+                        </Link>
                     </div>
                 </div>
             </div>

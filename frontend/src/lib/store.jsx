@@ -23,6 +23,18 @@ export function AppProvider({ children }) {
         () => localStorage.getItem(LOCATION_KEY) || null,
     );
     const [bootstrapping, setBootstrapping] = useState(true);
+    const [featureFlags, setFeatureFlags] = useState({});
+    const [isSuperAdmin, setIsSuperAdmin] = useState(false);
+
+    const loadFeatureFlags = useCallback(async () => {
+        try {
+            const r = await api.features();
+            setFeatureFlags(r.modules || {});
+            setIsSuperAdmin(!!r.is_super_admin);
+        } catch {
+            setFeatureFlags({});
+        }
+    }, []);
 
     const loadBusinesses = useCallback(async () => {
         const { businesses: b } = await api.businesses();
@@ -50,13 +62,14 @@ export function AppProvider({ children }) {
             const { user: u } = await api.me();
             setUser(u);
             await loadBusinesses();
+            await loadFeatureFlags();
         } catch {
             setToken(null);
             setUser(false);
         } finally {
             setBootstrapping(false);
         }
-    }, [loadBusinesses]);
+    }, [loadBusinesses, loadFeatureFlags]);
 
     useEffect(() => {
         bootstrap();
@@ -67,8 +80,13 @@ export function AppProvider({ children }) {
         const { user: u, session_token } = await api.login(email, password);
         setToken(session_token);
         setUser(u);
-        await loadBusinesses();
-        navigate("/dashboard");
+        await loadFeatureFlags();
+        if (u.role === "super_admin") {
+            navigate("/admin");
+            return;
+        }
+        const pick = await loadBusinesses();
+        navigate(pick ? "/dashboard" : "/onboarding");
     };
 
     const finishGoogle = async (session_id) => {
@@ -76,6 +94,7 @@ export function AppProvider({ children }) {
         setToken(session_token);
         setUser(u);
         await loadBusinesses();
+        await loadFeatureFlags();
     };
 
     const register = async (payload) => {
@@ -83,7 +102,8 @@ export function AppProvider({ children }) {
         setToken(session_token);
         setUser(u);
         await loadBusinesses();
-        navigate("/dashboard");
+        await loadFeatureFlags();
+        navigate("/onboarding");
     };
 
     const logout = async () => {
@@ -130,6 +150,9 @@ export function AppProvider({ children }) {
                 finishGoogle,
                 bootstrapping,
                 loadBusinesses,
+                featureFlags,
+                isSuperAdmin,
+                loadFeatureFlags,
             }}
         >
             {children}

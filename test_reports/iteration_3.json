@@ -1,0 +1,45 @@
+{
+  "summary": "Phase 3 backend + frontend testing on top of Phase 1+2 regression. Backend: 14/14 Phase 3 pytest tests passing (test_phase3.py), Phase 1+2 regression tests fixed (fixture ordering — biz[0] now filters by name). Endpoints validated: GET/PUT/regenerate /review-protocol (all fields incl. per_rating_playbook 1-5); user_high_risk_keywords force approval with reasons containing 'user_high_risk:<kw>'; GET /ig-comments returns 30 seeded across ≥4 classes with classification/sentiment/confidence; POST /ig-comments/{id}/action hide|delete|flag returns {demo:true, label:'Demo action — real enforcement requires a live Instagram connection'}; comment generate_reply creates approval type='comment_reply', approve publishes; comment-moderation GET/PUT persist per-class; /integrations lists 8 providers with all required fields; connect returns {status:'connected', demo:true, label:'Demo connection …', account_name:'demo-instagram-…'}; sync updates last_sync_at; disconnect resets; per-company isolation confirmed (connect on biz_B does not affect biz_A); cross-tenant returns 404 on all Phase 3 endpoints. Frontend: sidebar shows all 7 nav-item-* items; tenant switcher works (tenant-option-* clickable). Reputation page has 3 tabs (reviews/protocol/comments) — reviews sub-tab renders 42 review cards for Bright Smile; protocol tab shows reply-protocol-panel with tone/length/phone/escalation inputs, autopost & approval pills 1-5, platform-keywords read-only badges, prohibited & highrisk list editors, save+regenerate buttons; comments tab shows 30 comment-cards with classification badges + generate-reply/flag/hide/delete buttons per card + comment-moderation-panel with per-class reply/moderation selects. Settings→Integrations shows 8 integration-cards with status badges and Connect/Sync/Reconnect/Disconnect testids. Approval Inbox surfaces comment_reply approvals (20 approval-* elements post-flow). Zero JS console errors across Home/Reputation (all 3 tabs)/Approvals/Reports/AI-Manager/Settings/Audit.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "ReplyProtocol.jsx", "issue": "Testids deviate from spec: spec expects 'protocol-tone/length/phone/escalation' + 'protocol-prohibited-add/protocol-highrisk-add' but code renders 'protocol-tone-input/length-select/phone-input/escalation-input' + 'protocol-prohibited-add-button/highrisk-add-button'. Functionally correct, but E2E scripts written strictly against the spec will miss them. Consider aligning to spec, or update spec.", "selector": "[data-testid=\"protocol-tone-input\"], etc.", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_phase3.py",
+    "/app/backend/tests/test_locallift.py",
+    "/app/backend/tests/test_phase2.py",
+    "/app/test_reports/pytest/phase3_results.xml"
+  ],
+  "action_items": [
+    "(Optional / LOW) Align ReplyProtocol.jsx testids with spec: rename protocol-tone-input → protocol-tone, protocol-length-select → protocol-length, protocol-phone-input → protocol-phone, protocol-escalation-input → protocol-escalation, protocol-prohibited-add-button → protocol-prohibited-add, protocol-highrisk-add-button → protocol-highrisk-add.",
+    "(Carried from iter-2, LOW) onboarding-search-again-button not on confirm screen — still unaddressed."
+  ],
+  "critical_code_review_comments": [
+    "server.py Phase 3 endpoints correctly enforce tenant isolation via _get_business_or_403 and always exclude MongoDB _id — good.",
+    "integrations_svc.demo_connect / disconnect / sync_now correctly scope per (tenant_id, business_id) — verified via per-company isolation test.",
+    "protocols.get_or_create_protocol is idempotent and LLM-derives per business — good.",
+    "ai_service.tool_generate_review_reply now correctly consumes user_prohibited_words / user_high_risk_keywords / autopost_ratings / approval_required_ratings — verified end-to-end via keyword injection test.",
+    "server.py grew to 1271 lines — approaching the 700-line guideline; consider splitting Phase 3 route group into a router module (protocols/comments/integrations)."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_phase3.py (new — 14 Phase 3 tests, 14 pass)",
+    "/app/backend/tests/test_locallift.py (fixture: filter by business name to avoid list-order flake caused by TEST_* businesses)"
+  ],
+  "success_rate": {
+    "backend": "100% Phase 3 (14/14) + regression Phase 1 tests fixed (previously flaked on biz[0] ordering after test pollution)",
+    "frontend": "100% of Phase 3 UI elements verified. 3 tabs render, all core testids present, 0 console errors."
+  },
+  "test_credentials": "owner@brightsmile.demo / Demo!2026 and owner@bistro22.demo / Demo!2026 (from /app/memory/test_credentials.md).",
+  "seed_data_creation": "One extra business TEST_Phase3_Co_<epoch> created under the dental tenant during isolation test. Instagram was connected then disconnected during test cycle. review-protocol was updated (tone=Formal, reply_length=short, user_high_risk_keywords added then regenerated). Not cleaned up between runs.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Three pytest files: test_locallift.py (23 P1), test_phase2.py (13 P2), test_phase3.py (14 P3). Run: `pytest backend/tests/ -v -n 2`. Fixture ordering: use `next((b for b in biz if 'Bright Smile' in b['name']), biz[0])` to pick dental — the tenant now has TEST_* businesses interleaved. Phase 3 endpoints all live at /api/businesses/{id}/review-protocol|ig-comments|comment-moderation|integrations. Frontend uses -input/-select/-add-button suffixes on protocol form testids (see minor UI bug).",
+  "rca of the issue": "N/A — no critical bugs. Only a minor testid naming deviation in ReplyProtocol.jsx which does not affect functionality."
+}

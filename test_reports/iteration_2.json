@@ -1,0 +1,48 @@
+{
+  "summary": "Phase 2 end-to-end testing (backend + frontend) on top of Phase 1 regression. Backend: 23/23 Phase 1 + 12/12 Phase 2 pytest tests passing (1 skip is legitimate: LLM audit for a fresh test business did not produce a sensitive-field issue in that run; server-side sensitive-approval branch still verified by design + code review at server.py L930). Onboarding, discovery, confirm-with-audit, audit 12 sections + action plan + provenance summary, audit_fix approval route, approve-applies flow, fix_all_safe (skips phone/address/hours/name), multi-company add, and cross-tenant audit isolation all pass. Frontend: fresh register (via API) → login → auto-redirect to /onboarding; onboarding-name-input + onboarding-search-button return 2 matches with onboarding-match-* testids; confirm screen renders all 10 fields with onboarding-field-<key>, onboarding-provenance-<key>, onboarding-input-<key> testids; onboarding-back-to-matches + onboarding-wrong-match-button + onboarding-confirm-button work; confirm navigates to /audit?just_onboarded=1 and shows the 'Running your initial AI audit...' state. /audit page (existing dental account) renders audit-page, audit-overall-score (11/100), all 12 audit-section-<key>, audit-action-plan with 8 action-plan-item-<i>, 19 audit-issue-<id> cards, 3 audit-prov-summary-<label> badges, 7 audit-fix-with-ai-<id> buttons, audit-fix-all-button. Clicking fix routes to Approval Inbox — approval-current-* and 11 approval-textarea-* rendered. Tenant switcher exposes add-company-button which routes to /onboarding. Google 'Continue with Google' button present. 0 JS console errors across Home / Audit / Approvals / AI-Manager / Reputation / Reports / Settings / Onboarding.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/auth/register", "issue": "Requires `tenant_name` field (422 if missing). The review spec says a fresh register with only email+password should succeed. Frontend flow (if register form ever ships) or docs must supply tenant_name, or backend should auto-derive it from email domain / user name. Not blocking because tests + curl work with tenant_name."},
+      {"endpoint": "GET /api/register (page /register)", "issue": "The frontend /register route just renders the same login screen — there is no dedicated registration form UI. Users can only obtain an account through Google OAuth or programmatic POST /api/auth/register. Consider adding a register form or making /register redirect to /login."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Onboarding.jsx", "issue": "data-testid=\"onboarding-search-again-button\" was not visible on the confirm screen (only onboarding-back-to-matches + onboarding-wrong-match-button are). Review spec explicitly lists onboarding-search-again-button as required — it may only appear on an empty-results state. Add it to the confirm/matches screen to match spec.", "selector": "[data-testid=\"onboarding-search-again-button\"]", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_locallift.py",
+    "/app/backend/tests/test_phase2.py",
+    "/app/test_reports/pytest/phase2_results.xml"
+  ],
+  "action_items": [
+    "Make onboarding-search-again-button visible on the matches/confirm screen (currently only back-to-matches + wrong-match-button are rendered).",
+    "Either add a real /register form in the frontend or redirect /register → /login. Current /register renders login page which is confusing.",
+    "(Optional) Allow POST /api/auth/register without tenant_name (auto-derive) to match the review spec's 'fresh email + password' contract; alternatively update the OpenAPI schema/spec to document tenant_name as required.",
+    "(Phase 1 carry-over from iteration 1, still open) Prohibited-claim check on decide-approval currently runs only for action=='edit' variant — retained fix still recommended (server.py resolves final payload before guard for both approve and edit)."
+  ],
+  "critical_code_review_comments": [
+    "server.py Phase 2 endpoints correctly exclude MongoDB _id, use pydantic models, and route all audit_fixes through the Approval Inbox for a single unified path — good.",
+    "SENSITIVE_FIX_FIELDS set at server.py L908 is used for both single-fix reason string and fix_all only_safe filter — consistent.",
+    "audit.py rate-limit / retry not explicit — if LLM call for section scoring times out, the audit still returns but section may be missing. Tests observed that 'sensitive fixable issue' was absent for a fresh test business; document that audit issues are LLM-derived and non-deterministic.",
+    "Onboarding.jsx: onboarding-search-again-button testid missing from the matches screen (only visible on the entry screen when there are no matches). Add on matches/confirm screens too.",
+    "Frontend /register route maps to <Login/> — no register form. Either add a form or redirect."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_phase2.py (new — 13 Phase 2 tests, 12 passing 1 skip)"
+  ],
+  "success_rate": {
+    "backend": "100% Phase 1 (23/23) + 100% Phase 2 (12/12 pass, 1 skip due to LLM non-determinism)",
+    "frontend": "100% of Phase 2 flows verified (register→onboard→confirm→audit, add-company, audit page 12 sections, fix→approvals audit_fix)"
+  },
+  "test_credentials": "Phase 1: owner@brightsmile.demo/Demo!2026, owner@bistro22.demo/Demo!2026. Phase 2 fresh signups via POST /api/auth/register with email+password+name+tenant_name.",
+  "seed_data_creation": "Multiple TEST_* businesses created via /api/onboarding/confirm during test runs (each fresh-registered tenant is isolated).",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Two pytest files now: /app/backend/tests/test_locallift.py (23 Phase 1) and /app/backend/tests/test_phase2.py (13 Phase 2). Run both with `pytest backend/tests/ -v` (xdist -n 2 is default). Register requires tenant_name (else 422). Onboarding confirm-with-audit takes ~25-45s (LLM). /audit initial audit takes up to 60s for fresh biz. Audit issues are LLM-derived; the 'sensitive fixable issue' may not always be generated. Onboarding-search-again-button not on confirm screen (LOW priority UI gap). Frontend /register renders login screen. Approval Inbox properly surfaces audit_fix items with approval-current-<id> and approval-textarea-<id>.",
+  "rca of the issue": "N/A — no critical bugs found in Phase 2. Two minor issues (register needs tenant_name; onboarding-search-again-button not on confirm screen) documented as action items."
+}

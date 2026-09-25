@@ -87,3 +87,4 @@ mobile/.metro-cache/
 
 # overlay black-box crash/user-report dumps — session data, never history
 **/.emergent/recordings/
+frontend/node_modules/.cache/default-development/4.pack

@@ -9,6 +9,7 @@ import {
     Plug,
     Trash2,
     Plus,
+    RefreshCw,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -49,14 +50,14 @@ export default function Settings() {
         if (!currentBusiness) return;
         setLoading(true);
         try {
-            const [{ memory: m }, { autonomy: a }, ints] = await Promise.all([
-                api.memory(currentBusiness.id),
+            const [{ autonomy: a }, ints] = await Promise.all([
                 api.autonomy(currentBusiness.id),
-                api.integrations(),
+                api.integrations(currentBusiness.id),
             ]);
+            const { memory: m } = await api.memory(currentBusiness.id);
             setMemory(m);
             setAutonomy(a);
-            setIntegrations(ints);
+            setIntegrations(ints.integrations || []);
         } catch {
             toast.error("Couldn't load settings.");
         } finally {
@@ -268,43 +269,136 @@ export default function Settings() {
                 </TabsContent>
 
                 <TabsContent value="integrations" className="mt-6 space-y-3">
-                    {integrations &&
-                        Object.entries(integrations).map(([key, val]) => (
-                            <div
-                                key={key}
-                                data-testid={`integration-row-${key}`}
-                                className="surface rounded-2xl p-5 flex items-center justify-between gap-4"
-                            >
-                                <div className="flex items-center gap-3">
-                                    <div className="h-9 w-9 rounded-xl bg-white/5 border border-white/10 flex items-center justify-center">
-                                        <Plug className="h-4 w-4 text-slate-400" />
-                                    </div>
-                                    <div>
-                                        <div className="text-sm font-semibold text-slate-100 capitalize">
-                                            {key.replaceAll("_", " ")}
-                                        </div>
-                                        <div className="text-xs text-slate-500">
-                                            {val.label ||
-                                                (val.connected
-                                                    ? "Connected"
-                                                    : "Not connected")}
-                                        </div>
-                                    </div>
-                                </div>
-                                <Badge
-                                    variant="outline"
-                                    className={
-                                        val.mode === "demo"
-                                            ? "border-amber-500/30 bg-amber-500/10 text-amber-200"
-                                            : "border-white/10 text-slate-400"
-                                    }
-                                >
-                                    {val.mode === "demo" ? "Demo data" : "Off"}
-                                </Badge>
-                            </div>
-                        ))}
+                    {integrations && integrations.map((c) => (
+                        <IntegrationCard
+                            key={c.provider}
+                            card={c}
+                            businessId={currentBusiness.id}
+                            onChange={load}
+                        />
+                    ))}
                 </TabsContent>
             </Tabs>
+        </div>
+    );
+}
+
+function IntegrationCard({ card, businessId, onChange }) {
+    const [busy, setBusy] = useState(null);
+    const run = async (fn, kind) => {
+        setBusy(kind);
+        try {
+            await fn();
+            toast.success(`${card.label} · ${kind} (demo)`);
+            onChange?.();
+        } catch {
+            toast.error(`${kind} failed`);
+        } finally {
+            setBusy(null);
+        }
+    };
+    const isConnected = card.status === "connected";
+    return (
+        <div
+            data-testid={`integration-card-${card.provider}`}
+            className="surface rounded-2xl p-5 flex items-start gap-4"
+        >
+            <div className="h-10 w-10 rounded-xl bg-white/5 border border-white/10 flex items-center justify-center shrink-0">
+                <Plug className="h-4 w-4 text-slate-400" />
+            </div>
+            <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-sm font-semibold text-slate-100">{card.label}</span>
+                    <Badge
+                        variant="outline"
+                        data-testid={`integration-status-${card.provider}`}
+                        className={
+                            isConnected
+                                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
+                                : "border-white/10 text-slate-400"
+                        }
+                    >
+                        {isConnected ? "Connected · Demo" : "Not connected"}
+                    </Badge>
+                    {isConnected && (
+                        <Badge className="bg-amber-500/15 border border-amber-500/30 text-amber-200 text-[10px]">
+                            {card.label_hint || "Demo connection"}
+                        </Badge>
+                    )}
+                </div>
+                <div className="mt-2 grid grid-cols-2 md:grid-cols-4 gap-x-4 gap-y-1 text-[11px] text-slate-500">
+                    <div>
+                        <span className="mono uppercase tracking-widest text-slate-600">Account</span>
+                        <div className="text-slate-300">{card.account_name || "—"}</div>
+                    </div>
+                    <div>
+                        <span className="mono uppercase tracking-widest text-slate-600">Company</span>
+                        <div className="text-slate-300">{card.connected_company}</div>
+                    </div>
+                    <div>
+                        <span className="mono uppercase tracking-widest text-slate-600">Last sync</span>
+                        <div className="text-slate-300">
+                            {card.last_sync_at ? new Date(card.last_sync_at).toLocaleString() : "—"}
+                        </div>
+                    </div>
+                    <div>
+                        <span className="mono uppercase tracking-widest text-slate-600">Permissions</span>
+                        <div className="text-slate-300">
+                            {(card.permissions_available || []).slice(0, 2).join(", ")}
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div className="flex flex-col gap-1.5 shrink-0">
+                {!isConnected ? (
+                    <Button
+                        size="sm"
+                        onClick={() => run(() => api.connectIntegration(businessId, card.provider), "connect")}
+                        disabled={busy === "connect"}
+                        data-testid={`integration-connect-${card.provider}`}
+                        className="bg-indigo-500 hover:bg-indigo-400 text-white gap-1.5 h-8"
+                    >
+                        {busy === "connect" ? <Loader2 className="h-3 w-3 animate-spin" /> : <Plug className="h-3 w-3" />}
+                        Connect (demo)
+                    </Button>
+                ) : (
+                    <>
+                        <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => run(() => api.syncIntegration(businessId, card.provider), "sync")}
+                            disabled={busy === "sync"}
+                            data-testid={`integration-sync-${card.provider}`}
+                            className="border-white/10 bg-white/5 hover:bg-white/10 text-slate-100 gap-1.5 h-8"
+                        >
+                            {busy === "sync" ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
+                            Sync now
+                        </Button>
+                        <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => run(() => api.reconnectIntegration(businessId, card.provider), "reconnect")}
+                            disabled={busy === "reconnect"}
+                            data-testid={`integration-reconnect-${card.provider}`}
+                            className="border-white/10 bg-white/5 hover:bg-white/10 text-slate-100 gap-1.5 h-8"
+                        >
+                            <Plug className="h-3 w-3" />
+                            Reconnect
+                        </Button>
+                        <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => run(() => api.disconnectIntegration(businessId, card.provider), "disconnect")}
+                            disabled={busy === "disconnect"}
+                            data-testid={`integration-disconnect-${card.provider}`}
+                            className="border-rose-500/30 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20 gap-1.5 h-8"
+                        >
+                            <Trash2 className="h-3 w-3" />
+                            Disconnect
+                        </Button>
+                    </>
+                )}
+            </div>
         </div>
     );
 }

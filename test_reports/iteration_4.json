@@ -1,0 +1,37 @@
+{
+  "summary": "Phase 4 backend testing: 32/32 tests passing in new /app/backend/tests/test_phase4.py plus 80/81 in overall regression (1 pre-existing Phase-3 test-order flake, unrelated to Phase 4). Verified: (1) P0 fix — PUT /businesses/{id}/comment-moderation partial payload {rules:{Positive:{reply:'autopilot'}}} preserves ALL 8 other classes and Positive.moderation intact (deep merge works); shortcut {classification, reply, moderation} works; legacy alias {reply_mode, moderation_action} works; all 9 classes present after GET (Positive, Normal, Question, Complaint, Spam, Abusive, Hate-harassment, Sexual-inappropriate, Irrelevant-promotion). (2) Monitoring — POST /monitoring/run returns {snapshot, previous, changes_detected, alerts_created, alerts}; snapshot has non-zero total_reviews and ig_comment_count; two consecutive syncs produce alerts_created=0 (baseline). GET /alerts returns {alerts, unread_count}; POST /alerts/{id}/read returns ok:true. (3) Reporting — daily/weekly/monthly period reports generated and fetched; list history works; PDF export returns valid %PDF- bytes with application/pdf content-type; CSV export returns text/csv bytes; Ask AI returns grounded answer; GET/PUT /report-schedules returns demo_label containing 'awaiting a live'. (4) Super Admin — admin@locallift.demo / Admin!2026 authenticates as role=super_admin; /admin/overview returns all 10 required int counters; /admin/tenants returns list with modules dict; /admin/users never leaks password_hash; /admin/audit-log sanitises all 9 sensitive keys to '[redacted — metadata only]'; /admin/ai-usage returns action_counts+recent; non-super gets 403 on /admin/*. (5) Feature-flag enforcement — verified 403 on disable + 200 on re-enable for all 7 modules: comments→ig-comments, reputation→reviews, audit→audit/latest, approvals→approvals, reports→reports/period, ai_manager→ai/chat, monitoring→monitoring/run. /features endpoint reflects flags and is_super_admin=false for owner. (6) Regression — KPIs, briefing, reviews, complaints, approvals, audit/latest, ig-comments, comment-moderation, integrations, review-protocol all 200; cross-tenant 403/404.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "backend/tests/test_phase3.py::test_get_review_protocol_defaults", "issue": "Pre-existing test-order flake when running in parallel with test_put_review_protocol_persists: protocol.confirmed_by_user asserts False but earlier PUT flipped it to True. Not a Phase-4 regression. Fix: run in isolation or set autouse fixture to reset protocol before each test."}
+    ]
+  },
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_phase4.py",
+    "/app/test_reports/pytest/phase4_results.xml",
+    "/app/test_reports/pytest/all_results.xml"
+  ],
+  "action_items": [
+    "(LOW) Stabilise test_phase3.py::test_get_review_protocol_defaults — either reset the protocol via a fixture, or drop the confirmed_by_user==False assertion since PUT elsewhere flips the flag. Only impacts parallel test runs; Phase 4 code itself is unaffected."
+  ],
+  "critical_code_review_comments": [
+    "server.py has grown to 1590 lines — the guideline is <700. Strong recommendation to split Phase 4 routes into router modules (monitoring.py, reporting.py already have services; move the FastAPI routes into APIRouter files too). Same applies to Phase 3 route groups.",
+    "admin.py `flags_enforce` correctly returns 403 with human-readable detail; good tenant-isolation pattern.",
+    "admin.py `global_audit_log` sanitiser: covers 9 keys including reply_text/text/content/comment_text/question/message — verified none leak through /admin/audit-log.",
+    "admin.py `list_users` explicitly omits password_hash from the projection dict — verified no leak.",
+    "comment-moderation PUT merges via `merged = {**existing.rules}` then per-class field-level update — correct deep-merge semantics; both `rules` and `classification` shortcuts supported; legacy `reply_mode`/`moderation_action` aliases handled.",
+    "reporting.py PDF export uses reportlab and returns valid %PDF- magic bytes; content-type header set correctly.",
+    "Feature-flag enforcement is consistently applied via `await admin_svc.flags_enforce(tenant_id, module)` on every gated endpoint — reputation/comments/audit/approvals/reports/ai_manager/monitoring all verified."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_phase4.py (new — 32 Phase 4 tests, all pass)"
+  ],
+  "success_rate": {"backend": "100% Phase 4 (32/32); 80/81 overall (98.8%, 1 pre-existing Phase-3 order-flake)", "frontend": "N/A — backend-only requested"},
+  "test_credentials": "admin@locallift.demo / Admin!2026 (super_admin); owner@brightsmile.demo / Demo!2026; owner@bistro22.demo / Demo!2026",
+  "seed_data_creation": "Multiple period_reports (daily/weekly/monthly) and monitoring snapshots created for Bright Smile Dental during tests. Comment-moderation rules for Positive/Complaint/Spam mutated (via test). Feature flags toggled off then back on for 7 modules — final state: all enabled.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Four test files: test_locallift.py (P1), test_phase2.py (P2), test_phase3.py (P3 — has a parallel-flake in test_get_review_protocol_defaults), test_phase4.py (P4 — clean). Run: `pytest backend/tests/ -v -n 2`. Super admin login via email/password works. `/api/features` returns `{modules:{...}, is_super_admin: bool}`. All Phase-4 gated endpoints use `admin_svc.flags_enforce(tenant_id, module)`. Comment-moderation PUT accepts 3 payload shapes: {rules:{...}}, {classification, reply, moderation}, {rules:{X:{reply_mode, moderation_action}}} legacy alias.",
+  "rca of the issue": "N/A — no Phase 4 bugs. Sole failure is Phase-3 test-order pollution (existing before Phase 4)."
+}

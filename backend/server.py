@@ -28,6 +28,12 @@ from ai_service import (
     tool_generate_review_reply,
     tool_generate_weekly_report,
 )
+from audit import (
+    SECTION_LABELS,
+    run_audit as run_audit_service,
+    generate_fix as generate_audit_fix,
+)
+from discovery import discover_business, _fetch_meta
 from auth import (
     COOKIE_NAME,
     clear_session_cookie,
@@ -41,8 +47,10 @@ from auth import (
 from db import (
     AIMemory,
     Approval,
+    Audit,
     Autonomy,
     Business,
+    BusinessProfile,
     Briefing,
     Complaint,
     ChatMessage,
@@ -58,6 +66,41 @@ from db import (
     utcnow,
 )
 from seed import seed_all
+from protocols import get_or_create_protocol
+from comments import (
+    CLASSES as COMMENT_CLASSES,
+    DEMO_LABEL as IG_DEMO_LABEL,
+    classify_comment,
+    draft_comment_reply,
+    ig as ig_connector,
+    apply_moderation_rule,
+)
+from integrations_svc import (
+    PROVIDER_MAP,
+    list_connections as list_connections_service,
+    demo_connect,
+    demo_disconnect,
+    demo_sync_now,
+)
+from monitoring import (
+    run_monitoring,
+    list_alerts,
+    mark_alert_read,
+    start_background_monitoring,
+)
+from reporting import (
+    PERIODS,
+    generate_period_report,
+    latest_report as latest_period_report,
+    list_reports as list_period_reports,
+    ask_about_report,
+    render_pdf,
+    render_csv,
+    upsert_schedule as upsert_report_schedule,
+    list_schedules as list_report_schedules,
+    SCHEDULE_DEMO_LABEL,
+)
+import admin as admin_svc
 
 
 logger = logging.getLogger("locallift")
@@ -82,6 +125,52 @@ async def _startup() -> None:
         logger.info("Seeding demo data...")
         info = await seed_all()
         logger.info("Seeded: %s", info)
+    # Idempotently ensure super admin exists (survives partial seeds).
+    existing_admin = await db.users.find_one(
+        {"email": "admin@locallift.demo"}, {"_id": 0})
+    if not existing_admin:
+        from seed import _seed_super_admin
+        admin_info = await _seed_super_admin()
+        logger.info("Seeded super admin: %s", admin_info["email"])
+
+    # Cleanup test-agent junk businesses (TEST_* names) plus their child docs
+    # so demo owners always see the real seeded businesses at index 0.
+    junk = await db.businesses.find(
+        {"name": {"$regex": "^TEST_"}}, {"_id": 0}
+    ).to_list(200)
+    for jb in junk:
+        for coll in [
+            "locations", "reviews", "complaints", "ai_memories", "autonomy",
+            "business_profiles", "review_protocols", "ig_comments",
+            "comment_moderation", "connections", "kpi_points", "briefings",
+            "weekly_reports", "audits", "period_reports", "report_schedules",
+            "monitoring_snapshots", "alerts", "approvals", "chat_messages",
+        ]:
+            await db[coll].delete_many({"business_id": jb["id"]})
+        await db.businesses.delete_one({"id": jb["id"]})
+    if junk:
+        logger.info("Cleaned %d TEST_ junk businesses", len(junk))
+
+    # Also cascade-delete TestTenant-* parent tenants that now have 0
+    # businesses (leftover from earlier E2E runs that created empty tenants).
+    empty_test_tenants = await db.tenants.find(
+        {"name": {"$regex": "^TestTenant"}}, {"_id": 0}
+    ).to_list(500)
+    removed_tenants = 0
+    for tt in empty_test_tenants:
+        biz_count = await db.businesses.count_documents({"tenant_id": tt["id"]})
+        if biz_count == 0:
+            for coll in [
+                "users", "sessions", "audit_logs", "feature_flags",
+                "chat_messages", "approvals", "alerts",
+            ]:
+                await db[coll].delete_many({"tenant_id": tt["id"]})
+            await db.tenants.delete_one({"id": tt["id"]})
+            removed_tenants += 1
+    if removed_tenants:
+        logger.info("Cleaned %d empty TestTenant-* tenants", removed_tenants)
+
+    start_background_monitoring()
 
 
 # ---------------------------------------------------------------------------
@@ -136,10 +225,6 @@ async def register(payload: RegisterPayload, response: Response):
         raise HTTPException(HTTP_400_BAD_REQUEST, "Email already registered")
     tenant = Tenant(name=payload.tenant_name)
     await db.tenants.insert_one(tenant.to_mongo())
-    biz = Business(tenant_id=tenant.id, name=payload.tenant_name, category="General")
-    await db.businesses.insert_one(biz.to_mongo())
-    await db.ai_memories.insert_one(AIMemory(tenant_id=tenant.id, business_id=biz.id).to_mongo())
-    await db.autonomy.insert_one(Autonomy(tenant_id=tenant.id, business_id=biz.id).to_mongo())
     user = User(
         email=payload.email.lower(),
         name=payload.name,
@@ -151,9 +236,11 @@ async def register(payload: RegisterPayload, response: Response):
     token = await create_session(user.id, tenant.id, "password")
     set_session_cookie(response, token)
     await audit(tenant.id, "auth.register", actor_kind="user", actor_user_id=user.id)
+    # No business is auto-created — new users go through AI onboarding.
     return {"user": {"id": user.id, "email": user.email, "name": user.name,
                      "tenant_id": tenant.id, "role": user.role},
-            "session_token": token}
+            "session_token": token,
+            "needs_onboarding": True}
 
 
 @app.post("/api/auth/login")
@@ -188,16 +275,13 @@ async def google_exchange(payload: GoogleExchangePayload, response: Response):
     else:
         tenant = Tenant(name=data.get("name") or email.split("@")[0])
         await db.tenants.insert_one(tenant.to_mongo())
-        biz = Business(tenant_id=tenant.id, name=tenant.name, category="General")
-        await db.businesses.insert_one(biz.to_mongo())
-        await db.ai_memories.insert_one(AIMemory(tenant_id=tenant.id, business_id=biz.id).to_mongo())
-        await db.autonomy.insert_one(Autonomy(tenant_id=tenant.id, business_id=biz.id).to_mongo())
         new_user = User(
             email=email, name=data.get("name") or email, picture=data.get("picture"),
             tenant_id=tenant.id, auth_providers=["google"], password_hash=None,
         )
         await db.users.insert_one(new_user.to_mongo())
         user = new_user.to_mongo()
+        # New Google users go through AI onboarding — no business auto-created.
 
     # Store the Emergent-issued session_token exactly as our session token so
     # that a mobile client using Bearer will also work if it wants.
@@ -326,6 +410,7 @@ async def list_reviews(business_id: str, rating: Optional[int] = None,
                        reply_status: Optional[str] = None,
                        user: dict = Depends(resolve_current_user)):
     await _get_business_or_403(user["tenant_id"], business_id)
+    await admin_svc.flags_enforce(user["tenant_id"], "reputation")
     q: dict = {"tenant_id": user["tenant_id"], "business_id": business_id}
     if rating:
         q["rating"] = rating
@@ -419,6 +504,7 @@ async def patch_complaint(complaint_id: str, patch: ComplaintPatch,
 async def list_approvals(business_id: str, status: Optional[str] = "pending",
                          user: dict = Depends(resolve_current_user)):
     await _get_business_or_403(user["tenant_id"], business_id)
+    await admin_svc.flags_enforce(user["tenant_id"], "approvals")
     q: dict = {"tenant_id": user["tenant_id"], "business_id": business_id}
     if status:
         q["status"] = status
@@ -490,6 +576,36 @@ async def decide_approval(approval_id: str, payload: ApprovalDecision,
                           "published_at": now.isoformat()}},
             )
 
+        # AUDIT FIX: apply the proposed value to the underlying data source
+        # (memory or business record), OR just mark as "copy-paste ready".
+        applied_state = "Successfully Updated"
+        if a["type"] == "audit_fix":
+            target = payload_data.get("fix_target")
+            field = payload_data.get("fix_field")
+            proposed = payload_data.get("proposed_value", "")
+            if target == "memory" and field:
+                await db.ai_memories.update_one(
+                    {"business_id": a["business_id"]},
+                    {"$set": {field: proposed, "updated_at": now.isoformat()}},
+                )
+                applied_state = "Successfully Updated"
+            elif target == "business" and field:
+                # Update business or profile record (name/description/category live on business)
+                if field in ("name", "category"):
+                    await db.businesses.update_one(
+                        {"id": a["business_id"]}, {"$set": {field: proposed}})
+                else:
+                    await db.business_profiles.update_one(
+                        {"business_id": a["business_id"]},
+                        {"$set": {field: proposed, "updated_at": now.isoformat()}},
+                        upsert=True,
+                    )
+                applied_state = "Successfully Updated"
+            else:
+                # No live connector — honest labelling as copy-paste ready
+                applied_state = "Copy-paste ready — no live connector available"
+            payload_data["applied_state"] = applied_state
+
         await db.approvals.update_one(
             {"id": approval_id},
             {"$set": {"status": "edited" if is_edited else "approved",
@@ -499,8 +615,10 @@ async def decide_approval(approval_id: str, payload: ApprovalDecision,
         )
         await audit(user["tenant_id"], f"approval.{action}", actor_kind="user",
                     actor_user_id=user["id"], business_id=a["business_id"],
-                    metadata={"approval_id": approval_id, "edited": is_edited})
-        return {"status": "published" if a["type"] == "review_reply" else "approved"}
+                    metadata={"approval_id": approval_id, "type": a["type"],
+                              "edited": is_edited})
+        return {"status": "published" if a["type"] == "review_reply" else "approved",
+                "applied_state": applied_state if a["type"] == "audit_fix" else None}
 
     raise HTTPException(HTTP_400_BAD_REQUEST, "Unknown action")
 
@@ -647,6 +765,7 @@ class ChatSendPayload(BaseModel):
 @app.post("/api/ai/chat")
 async def ai_chat(payload: ChatSendPayload, user: dict = Depends(resolve_current_user)):
     biz = await _get_business_or_403(user["tenant_id"], payload.business_id)
+    await admin_svc.flags_enforce(user["tenant_id"], "ai_manager")
     session_id = payload.session_id or f"chat-{user['id']}-{biz['id']}"
 
     # Persist user message
@@ -737,3 +856,772 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+# ===========================================================================
+# PHASE 2 — Onboarding, Multi-company Add, AI Audit, Fix flow, Action Plan
+# ===========================================================================
+
+class OnboardDiscoverPayload(BaseModel):
+    name: str
+
+
+class OnboardConfirmPayload(BaseModel):
+    name: str
+    category: Optional[str] = "General"
+    website: Optional[str] = None
+    phone: Optional[str] = None
+    address: Optional[str] = None
+    description: Optional[str] = None
+    hours: Optional[str] = None
+    instagram: Optional[str] = None
+    facebook: Optional[str] = None
+    linkedin: Optional[str] = None
+    logo_url: Optional[str] = None
+    provenance: Optional[dict] = None
+    run_audit: bool = True
+
+
+@app.post("/api/onboarding/discover")
+async def onboarding_discover(payload: OnboardDiscoverPayload,
+                              user: dict = Depends(resolve_current_user)):
+    if not payload.name.strip():
+        raise HTTPException(HTTP_400_BAD_REQUEST, "Company name is required")
+    result = await discover_business(payload.name.strip())
+    await audit(user["tenant_id"], "onboarding.discover", actor_kind="ai",
+                actor_user_id=user["id"], metadata={"query": payload.name})
+    return result
+
+
+@app.post("/api/onboarding/confirm")
+async def onboarding_confirm(payload: OnboardConfirmPayload,
+                             user: dict = Depends(resolve_current_user)):
+    if not payload.name.strip():
+        raise HTTPException(HTTP_400_BAD_REQUEST, "Business name required")
+    tenant_id = user["tenant_id"]
+
+    # Create business
+    biz = Business(tenant_id=tenant_id, name=payload.name.strip(),
+                   category=payload.category or "General")
+    biz_doc = biz.to_mongo()
+    await db.businesses.insert_one(biz_doc)
+    biz_doc.pop("_id", None)
+
+    # Create initial location if address present
+    if payload.address:
+        loc = Location(tenant_id=tenant_id, business_id=biz.id,
+                       name="Main Location", address=payload.address,
+                       phone=payload.phone or "")
+        await db.locations.insert_one(loc.to_mongo())
+
+    # Save profile (discovered / confirmed public info)
+    profile = BusinessProfile(
+        business_id=biz.id, tenant_id=tenant_id,
+        website=payload.website, phone=payload.phone, address=payload.address,
+        description=payload.description, hours=payload.hours,
+        instagram=payload.instagram, facebook=payload.facebook,
+        linkedin=payload.linkedin, logo_url=payload.logo_url,
+        provenance=payload.provenance or {},
+    )
+    prof_doc = profile.to_mongo()
+    await db.business_profiles.insert_one(prof_doc)
+    prof_doc.pop("_id", None)
+
+    # Seed AI memory from confirmed data
+    memory = AIMemory(
+        tenant_id=tenant_id, business_id=biz.id,
+        brand_voice=f"Warm, professional, concise. Represents {payload.name.strip()}.",
+        tone="Warm & Professional",
+        services=[],
+        phone_numbers=[payload.phone] if payload.phone else [],
+        keywords=[payload.category or ""] if payload.category else [],
+        approved_claims=[payload.description] if payload.description else [],
+    )
+    await db.ai_memories.insert_one(memory.to_mongo())
+    await db.autonomy.insert_one(Autonomy(tenant_id=tenant_id, business_id=biz.id).to_mongo())
+
+    await audit(tenant_id, "onboarding.confirmed", actor_kind="user",
+                actor_user_id=user["id"], business_id=biz.id,
+                metadata={"name": biz.name})
+
+    audit_doc = None
+    if payload.run_audit:
+        audit_doc = await run_audit_service(tenant_id, biz.id)
+        await audit(tenant_id, "audit.initial_run", actor_kind="ai",
+                    actor_user_id=user["id"], business_id=biz.id,
+                    metadata={"audit_id": audit_doc["id"], "overall": audit_doc["overall_score"]})
+
+    return {"business": biz_doc,
+            "profile": prof_doc,
+            "audit": audit_doc}
+
+
+@app.post("/api/businesses/{business_id}/audit/run")
+async def audit_run(business_id: str, user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    doc = await run_audit_service(user["tenant_id"], business_id)
+    await audit(user["tenant_id"], "audit.run", actor_kind="ai",
+                actor_user_id=user["id"], business_id=business_id,
+                metadata={"audit_id": doc["id"], "overall": doc["overall_score"]})
+    return {"audit": doc}
+
+
+@app.get("/api/businesses/{business_id}/audit/latest")
+async def audit_latest(business_id: str, user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    await admin_svc.flags_enforce(user["tenant_id"], "audit")
+    doc = await db.audits.find_one(
+        {"tenant_id": user["tenant_id"], "business_id": business_id}, {"_id": 0},
+        sort=[("created_at", -1)],
+    )
+    return {"audit": doc, "section_labels": SECTION_LABELS}
+
+
+@app.get("/api/audits/{audit_id}")
+async def audit_get(audit_id: str, user: dict = Depends(resolve_current_user)):
+    doc = await db.audits.find_one(
+        {"tenant_id": user["tenant_id"], "id": audit_id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(HTTP_404_NOT_FOUND, "Audit not found")
+    return {"audit": doc, "section_labels": SECTION_LABELS}
+
+
+class AuditFixPayload(BaseModel):
+    issue_id: str
+
+
+SENSITIVE_FIX_FIELDS = {"phone", "address", "hours", "name"}
+
+
+@app.post("/api/audits/{audit_id}/fix")
+async def audit_fix(audit_id: str, payload: AuditFixPayload,
+                    user: dict = Depends(resolve_current_user)):
+    doc = await db.audits.find_one(
+        {"tenant_id": user["tenant_id"], "id": audit_id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(HTTP_404_NOT_FOUND, "Audit not found")
+    biz = await _get_business_or_403(user["tenant_id"], doc["business_id"])
+    profile = await db.business_profiles.find_one({"business_id": biz["id"]}, {"_id": 0}) or {}
+    memory = await db.ai_memories.find_one({"business_id": biz["id"]}, {"_id": 0}) or {}
+
+    fix = await generate_audit_fix(doc, payload.issue_id, biz, profile, memory)
+    if fix.get("error"):
+        raise HTTPException(HTTP_404_NOT_FOUND, fix["error"])
+
+    issue = next((i for i in doc["issues"] if i["id"] == payload.issue_id), {})
+
+    # Every audit fix routes through the Approval Inbox for a single unified path.
+    reason = "AI-proposed correction — review before applying."
+    if issue.get("fix_field") in SENSITIVE_FIX_FIELDS or issue.get("fix_target") == "business":
+        reason = "Sensitive business info (name/phone/address/hours) — human approval required."
+
+    appr = Approval(
+        tenant_id=user["tenant_id"], business_id=biz["id"],
+        type="audit_fix", subject_id=payload.issue_id,
+        subject_summary=f"{SECTION_LABELS.get(issue.get('section',''), issue.get('section',''))} — {issue.get('title', 'Fix')}",
+        proposed_payload={
+            "audit_id": audit_id,
+            "issue_id": payload.issue_id,
+            "current_value": fix.get("current_value", ""),
+            "proposed_value": fix.get("proposed_value", ""),
+            "fix_target": fix.get("fix_target"),
+            "fix_field": fix.get("fix_field"),
+            "section": issue.get("section"),
+            "title": issue.get("title"),
+            "provenance": fix.get("provenance", "AI Recommendation"),
+        },
+        reason=reason,
+    )
+    await db.approvals.insert_one(appr.to_mongo())
+    await audit(user["tenant_id"], "audit.fix_proposed", actor_kind="ai",
+                actor_user_id=user["id"], business_id=biz["id"],
+                metadata={"issue_id": payload.issue_id, "approval_id": appr.id})
+    return {"approval_id": appr.id, "fix": fix, "issue": issue}
+
+
+class BulkFixPayload(BaseModel):
+    audit_id: str
+    only_safe: bool = True
+
+
+@app.post("/api/audits/{audit_id}/fix_all")
+async def audit_fix_all(audit_id: str, payload: BulkFixPayload,
+                        user: dict = Depends(resolve_current_user)):
+    doc = await db.audits.find_one(
+        {"tenant_id": user["tenant_id"], "id": audit_id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(HTTP_404_NOT_FOUND, "Audit not found")
+    biz = await _get_business_or_403(user["tenant_id"], doc["business_id"])
+    profile = await db.business_profiles.find_one({"business_id": biz["id"]}, {"_id": 0}) or {}
+    memory = await db.ai_memories.find_one({"business_id": biz["id"]}, {"_id": 0}) or {}
+
+    generated = []
+    for issue in doc["issues"]:
+        if not issue.get("ai_fixable"):
+            continue
+        if payload.only_safe and issue.get("fix_field") in SENSITIVE_FIX_FIELDS:
+            continue
+        fix = await generate_audit_fix(doc, issue["id"], biz, profile, memory)
+        appr = Approval(
+            tenant_id=user["tenant_id"], business_id=biz["id"],
+            type="audit_fix", subject_id=issue["id"],
+            subject_summary=f"{SECTION_LABELS.get(issue.get('section',''), '')} — {issue.get('title')}",
+            proposed_payload={
+                "audit_id": audit_id,
+                "issue_id": issue["id"],
+                "current_value": fix.get("current_value", ""),
+                "proposed_value": fix.get("proposed_value", ""),
+                "fix_target": fix.get("fix_target"),
+                "fix_field": fix.get("fix_field"),
+                "section": issue.get("section"),
+                "title": issue.get("title"),
+                "provenance": fix.get("provenance", "AI Recommendation"),
+            },
+            reason="Bulk-generated AI fix.",
+        )
+        await db.approvals.insert_one(appr.to_mongo())
+        generated.append(appr.id)
+    return {"generated": len(generated), "approval_ids": generated}
+
+
+# ---------------------------------------------------------------------------
+# Business profile — public info (used by Audit + Settings)
+# ---------------------------------------------------------------------------
+
+@app.get("/api/businesses/{business_id}/profile")
+async def get_profile(business_id: str, user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    prof = await db.business_profiles.find_one({"business_id": business_id}, {"_id": 0})
+    return {"profile": prof or {}}
+
+
+# ===========================================================================
+# PHASE 3 — Review Reply Protocol, Instagram Comments, Integrations per company
+# ===========================================================================
+
+@app.get("/api/businesses/{business_id}/review-protocol")
+async def get_review_protocol(business_id: str, user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    proto = await get_or_create_protocol(user["tenant_id"], business_id)
+    return {"protocol": proto}
+
+
+class ProtocolUpdate(BaseModel):
+    tone: Optional[str] = None
+    reply_length: Optional[str] = None
+    contact_phone: Optional[str] = None
+    escalation_rules: Optional[str] = None
+    autopost_ratings: Optional[list[int]] = None
+    approval_required_ratings: Optional[list[int]] = None
+    user_prohibited_words: Optional[list[str]] = None
+    user_high_risk_keywords: Optional[list[str]] = None
+    per_rating_playbook: Optional[dict] = None
+    confirmed_by_user: Optional[bool] = None
+
+
+@app.put("/api/businesses/{business_id}/review-protocol")
+async def update_review_protocol(business_id: str, patch: ProtocolUpdate,
+                                 user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    await get_or_create_protocol(user["tenant_id"], business_id)
+    updates = {k: v for k, v in patch.model_dump(exclude_none=True).items()}
+    updates["updated_at"] = utcnow().isoformat()
+    await db.review_protocols.update_one(
+        {"business_id": business_id, "tenant_id": user["tenant_id"]},
+        {"$set": updates},
+    )
+    await audit(user["tenant_id"], "review_protocol.updated", actor_kind="user",
+                actor_user_id=user["id"], business_id=business_id,
+                metadata={"fields": list(updates.keys())})
+    proto = await db.review_protocols.find_one({"business_id": business_id}, {"_id": 0})
+    return {"protocol": proto}
+
+
+@app.post("/api/businesses/{business_id}/review-protocol/regenerate")
+async def regenerate_review_protocol(business_id: str,
+                                     user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    await db.review_protocols.delete_one(
+        {"business_id": business_id, "tenant_id": user["tenant_id"]})
+    proto = await get_or_create_protocol(user["tenant_id"], business_id)
+    await audit(user["tenant_id"], "review_protocol.regenerated", actor_kind="ai",
+                actor_user_id=user["id"], business_id=business_id)
+    return {"protocol": proto}
+
+
+# ---------- Instagram Comments ----------
+
+@app.get("/api/businesses/{business_id}/ig-comments")
+async def list_ig_comments(business_id: str, classification: Optional[str] = None,
+                           status: Optional[str] = None,
+                           user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    await admin_svc.flags_enforce(user["tenant_id"], "comments")
+    q: dict = {"tenant_id": user["tenant_id"], "business_id": business_id}
+    if classification:
+        q["classification"] = classification
+    if status:
+        q["status"] = status
+    rows = await db.ig_comments.find(q, {"_id": 0}).sort("created_at", -1).to_list(200)
+    return {"comments": rows, "classes": COMMENT_CLASSES}
+
+
+class CommentActionPayload(BaseModel):
+    action: str  # hide | delete | flag | reply_generate
+
+
+@app.post("/api/ig-comments/{comment_id}/action")
+async def act_on_comment(comment_id: str, payload: CommentActionPayload,
+                         user: dict = Depends(resolve_current_user)):
+    comment = await db.ig_comments.find_one(
+        {"tenant_id": user["tenant_id"], "id": comment_id}, {"_id": 0})
+    if not comment:
+        raise HTTPException(HTTP_404_NOT_FOUND, "Comment not found")
+    result: dict = {}
+    if payload.action == "hide":
+        result = await ig_connector.hide_comment(comment_id)
+    elif payload.action == "delete":
+        result = await ig_connector.delete_comment(comment_id)
+    elif payload.action == "flag":
+        result = await ig_connector.flag_comment(comment_id)
+    else:
+        raise HTTPException(HTTP_400_BAD_REQUEST, "Unknown action")
+    await audit(user["tenant_id"], f"comment.manual.{payload.action}",
+                actor_kind="user", actor_user_id=user["id"],
+                business_id=comment["business_id"],
+                metadata={"comment_id": comment_id, "demo": True})
+    return result
+
+
+@app.post("/api/ig-comments/{comment_id}/generate_reply")
+async def generate_comment_reply(comment_id: str,
+                                 user: dict = Depends(resolve_current_user)):
+    comment = await db.ig_comments.find_one(
+        {"tenant_id": user["tenant_id"], "id": comment_id}, {"_id": 0})
+    if not comment:
+        raise HTTPException(HTTP_404_NOT_FOUND, "Comment not found")
+    biz = await _get_business_or_403(user["tenant_id"], comment["business_id"])
+    memory = await db.ai_memories.find_one({"business_id": biz["id"]}, {"_id": 0}) or {}
+    autonomy_doc = await db.autonomy.find_one({"business_id": biz["id"]}, {"_id": 0}) or {}
+    mod = await db.comment_moderation.find_one({"business_id": biz["id"]}, {"_id": 0}) or {}
+    rules = mod.get("rules", {}) if mod else {}
+    class_cfg = rules.get(comment.get("classification", "Normal"), {})
+    reply_policy = class_cfg.get("reply", "ignore")
+    if reply_policy == "ignore":
+        return {"status": "skipped", "reason": f"reply=ignore for {comment.get('classification')}"}
+
+    reply_text = await draft_comment_reply(comment, biz, memory)
+    if not reply_text:
+        return {"status": "skipped", "reason": "AI declined to reply"}
+
+    autonomy_mode = autonomy_doc.get("review_replies", "APPROVAL")
+    # AUTOPILOT allowed only when both the class rule = autopilot AND business autonomy = AUTOPILOT
+    autopilot_ok = (reply_policy == "autopilot" and autonomy_mode == "AUTOPILOT")
+
+    if not autopilot_ok:
+        appr = Approval(
+            tenant_id=user["tenant_id"], business_id=biz["id"],
+            type="comment_reply", subject_id=comment_id,
+            subject_summary=f"{comment.get('classification', '')} from @{comment['author']}",
+            proposed_payload={"reply_text": reply_text, "comment_id": comment_id,
+                              "author": comment["author"],
+                              "text": comment["text"],
+                              "classification": comment.get("classification")},
+            reason=f"Instagram comment ({comment.get('classification')}) — approval required.",
+        )
+        await db.approvals.insert_one(appr.to_mongo())
+        await db.ig_comments.update_one(
+            {"id": comment_id},
+            {"$set": {"reply_status": "pending", "reply_draft": reply_text}},
+        )
+        await audit(user["tenant_id"], "comment.reply.drafted", actor_kind="ai",
+                    actor_user_id=user["id"], business_id=biz["id"],
+                    metadata={"comment_id": comment_id, "approval_id": appr.id})
+        return {"status": "pending_approval", "approval_id": appr.id,
+                "reply_text": reply_text}
+
+    result = await ig_connector.reply_comment(comment_id, reply_text)
+    await audit(user["tenant_id"], "comment.reply.autopublished", actor_kind="ai",
+                actor_user_id=user["id"], business_id=biz["id"], autonomy_mode="AUTOPILOT",
+                metadata={"comment_id": comment_id, "demo": True})
+    return {"status": "published", "reply_text": reply_text,
+            "demo_label": result.get("label")}
+
+
+@app.get("/api/businesses/{business_id}/comment-moderation")
+async def get_comment_mod(business_id: str, user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    mod = await db.comment_moderation.find_one({"business_id": business_id}, {"_id": 0})
+    if not mod:
+        from db import CommentModeration as CM
+        doc = CM(tenant_id=user["tenant_id"], business_id=business_id).to_mongo()
+        await db.comment_moderation.insert_one(doc)
+        mod = await db.comment_moderation.find_one({"business_id": business_id}, {"_id": 0})
+    return {"moderation": mod, "classes": COMMENT_CLASSES}
+
+
+class CommentModUpdate(BaseModel):
+    # Full or partial rules dict. Any class/field omitted is preserved.
+    rules: Optional[dict] = None
+    # Single-class shortcut (aligned with GET response fields)
+    classification: Optional[str] = None
+    reply: Optional[str] = None
+    moderation: Optional[str] = None
+    # Legacy alias support
+    reply_mode: Optional[str] = None
+    moderation_action: Optional[str] = None
+
+
+@app.put("/api/businesses/{business_id}/comment-moderation")
+async def update_comment_mod(business_id: str, patch: CommentModUpdate,
+                             user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    now = utcnow().isoformat()
+    existing = await db.comment_moderation.find_one(
+        {"business_id": business_id, "tenant_id": user["tenant_id"]}, {"_id": 0}
+    )
+    if not existing:
+        from db import CommentModeration as CM
+        doc = CM(tenant_id=user["tenant_id"], business_id=business_id).to_mongo()
+        await db.comment_moderation.insert_one(doc)
+        existing = doc
+
+    merged: dict = {**(existing.get("rules") or {})}
+    changed: dict = {}
+
+    # Bulk partial rules — deep merge, never wipe untouched classes/fields.
+    if patch.rules:
+        for klass, cfg in patch.rules.items():
+            if not isinstance(cfg, dict):
+                continue
+            cur = merged.get(klass, {})
+            new_cfg = {**cur}
+            for field in ("reply", "moderation"):
+                if field in cfg:
+                    new_cfg[field] = cfg[field]
+            if "reply_mode" in cfg:
+                new_cfg["reply"] = cfg["reply_mode"]
+            if "moderation_action" in cfg:
+                new_cfg["moderation"] = cfg["moderation_action"]
+            merged[klass] = new_cfg
+            changed[klass] = new_cfg
+
+    # Single-class shortcut
+    if patch.classification:
+        cur = merged.get(patch.classification, {})
+        new_cfg = {**cur}
+        reply_val = patch.reply if patch.reply is not None else patch.reply_mode
+        mod_val = patch.moderation if patch.moderation is not None else patch.moderation_action
+        if reply_val is not None:
+            new_cfg["reply"] = reply_val
+        if mod_val is not None:
+            new_cfg["moderation"] = mod_val
+        merged[patch.classification] = new_cfg
+        changed[patch.classification] = new_cfg
+
+    await db.comment_moderation.update_one(
+        {"business_id": business_id, "tenant_id": user["tenant_id"]},
+        {"$set": {"rules": merged, "updated_at": now}},
+        upsert=True,
+    )
+    await audit(user["tenant_id"], "comment_moderation.updated", actor_kind="user",
+                actor_user_id=user["id"], business_id=business_id,
+                metadata={"classes_changed": list(changed.keys())})
+    mod = await db.comment_moderation.find_one({"business_id": business_id}, {"_id": 0})
+    return {"moderation": mod}
+
+
+# ---------- Per-company Integrations ----------
+
+@app.get("/api/businesses/{business_id}/integrations")
+async def get_integrations(business_id: str, user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    cards = await list_connections_service(user["tenant_id"], business_id)
+    return {"integrations": cards}
+
+
+@app.post("/api/businesses/{business_id}/integrations/{provider}/connect")
+async def integration_connect(business_id: str, provider: str,
+                              user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    r = await demo_connect(user["tenant_id"], business_id, provider)
+    if r.get("error"):
+        raise HTTPException(HTTP_400_BAD_REQUEST, r["error"])
+    await audit(user["tenant_id"], "integration.connect", actor_kind="user",
+                actor_user_id=user["id"], business_id=business_id,
+                metadata={"provider": provider, "demo": True})
+    return r
+
+
+@app.post("/api/businesses/{business_id}/integrations/{provider}/reconnect")
+async def integration_reconnect(business_id: str, provider: str,
+                                user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    await demo_disconnect(user["tenant_id"], business_id, provider)
+    r = await demo_connect(user["tenant_id"], business_id, provider)
+    await audit(user["tenant_id"], "integration.reconnect", actor_kind="user",
+                actor_user_id=user["id"], business_id=business_id,
+                metadata={"provider": provider, "demo": True})
+    return r
+
+
+@app.post("/api/businesses/{business_id}/integrations/{provider}/disconnect")
+async def integration_disconnect(business_id: str, provider: str,
+                                 user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    r = await demo_disconnect(user["tenant_id"], business_id, provider)
+    await audit(user["tenant_id"], "integration.disconnect", actor_kind="user",
+                actor_user_id=user["id"], business_id=business_id,
+                metadata={"provider": provider})
+    return r
+
+
+@app.post("/api/businesses/{business_id}/integrations/{provider}/sync")
+async def integration_sync(business_id: str, provider: str,
+                           user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    r = await demo_sync_now(user["tenant_id"], business_id, provider)
+    if r.get("error"):
+        raise HTTPException(HTTP_400_BAD_REQUEST, r["error"])
+    await audit(user["tenant_id"], "integration.sync", actor_kind="user",
+                actor_user_id=user["id"], business_id=business_id,
+                metadata={"provider": provider, "demo": True})
+    return r
+
+
+# ===========================================================================
+# PHASE 4 — Continuous Monitoring, Reporting Upgrade, Super Admin, Feature Flags
+# ===========================================================================
+
+# ---------- Feature flags (client-side hint) ----------
+
+@app.get("/api/features")
+async def get_features(user: dict = Depends(resolve_current_user)):
+    flags = await admin_svc.get_or_create_flags(user["tenant_id"])
+    return {"modules": flags["modules"],
+            "is_super_admin": user.get("role") == "super_admin"}
+
+
+# ---------- Continuous Monitoring / Alerts ----------
+
+@app.post("/api/businesses/{business_id}/monitoring/run")
+async def monitoring_run(business_id: str,
+                         user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    await admin_svc.flags_enforce(user["tenant_id"], "monitoring")
+    r = await run_monitoring(user["tenant_id"], business_id, trigger="sync")
+    await audit(user["tenant_id"], "monitoring.run", actor_kind="ai",
+                actor_user_id=user["id"], business_id=business_id,
+                metadata={"alerts": r.get("alerts_created", 0)})
+    return r
+
+
+@app.get("/api/businesses/{business_id}/alerts")
+async def get_alerts(business_id: str, unread_only: bool = False, limit: int = 30,
+                     user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    await admin_svc.flags_enforce(user["tenant_id"], "monitoring")
+    rows = await list_alerts(user["tenant_id"], business_id,
+                             limit=limit, unread_only=unread_only)
+    unread = sum(1 for r in rows if not r.get("read"))
+    return {"alerts": rows, "unread_count": unread}
+
+
+@app.post("/api/alerts/{alert_id}/read")
+async def alert_read(alert_id: str, user: dict = Depends(resolve_current_user)):
+    ok = await mark_alert_read(user["tenant_id"], alert_id)
+    return {"ok": ok}
+
+
+# ---------- Reporting Upgrade ----------
+
+@app.get("/api/businesses/{business_id}/reports/period")
+async def get_period_report(business_id: str, period: str = "weekly",
+                            user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    await admin_svc.flags_enforce(user["tenant_id"], "reports")
+    if period not in PERIODS:
+        raise HTTPException(HTTP_400_BAD_REQUEST, f"period must be one of {PERIODS}")
+    r = await latest_period_report(user["tenant_id"], business_id, period)
+    if not r:
+        r = await generate_period_report(user["tenant_id"], business_id, period)
+        await audit(user["tenant_id"], "reports.generated", actor_kind="ai",
+                    actor_user_id=user["id"], business_id=business_id,
+                    metadata={"period": period, "report_id": r["id"]})
+    return {"report": r}
+
+
+class GenPeriodReportPayload(BaseModel):
+    period: str
+
+
+@app.post("/api/businesses/{business_id}/reports/period/generate")
+async def gen_period_report(business_id: str, payload: GenPeriodReportPayload,
+                            user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    await admin_svc.flags_enforce(user["tenant_id"], "reports")
+    if payload.period not in PERIODS:
+        raise HTTPException(HTTP_400_BAD_REQUEST, "Invalid period")
+    r = await generate_period_report(user["tenant_id"], business_id, payload.period)
+    await audit(user["tenant_id"], "reports.generated", actor_kind="ai",
+                actor_user_id=user["id"], business_id=business_id,
+                metadata={"period": payload.period, "report_id": r["id"]})
+    return {"report": r}
+
+
+@app.get("/api/businesses/{business_id}/reports/list")
+async def list_period_reports_endpoint(business_id: str, period: Optional[str] = None,
+                                       user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    await admin_svc.flags_enforce(user["tenant_id"], "reports")
+    rows = await list_period_reports(user["tenant_id"], business_id, period)
+    return {"reports": rows}
+
+
+class AskReportPayload(BaseModel):
+    question: str
+
+
+@app.post("/api/reports/{report_id}/ask")
+async def ask_report(report_id: str, payload: AskReportPayload,
+                     user: dict = Depends(resolve_current_user)):
+    doc = await db.period_reports.find_one(
+        {"tenant_id": user["tenant_id"], "id": report_id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(HTTP_404_NOT_FOUND, "Report not found")
+    await admin_svc.flags_enforce(user["tenant_id"], "reports")
+    biz = await _get_business_or_403(user["tenant_id"], doc["business_id"])
+    ans = await ask_about_report(doc, payload.question, biz)
+    await audit(user["tenant_id"], "reports.ask", actor_kind="ai",
+                actor_user_id=user["id"], business_id=biz["id"],
+                metadata={"report_id": report_id})
+    return {"answer": ans}
+
+
+@app.get("/api/reports/{report_id}/pdf")
+async def report_pdf(report_id: str, user: dict = Depends(resolve_current_user)):
+    doc = await db.period_reports.find_one(
+        {"tenant_id": user["tenant_id"], "id": report_id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(HTTP_404_NOT_FOUND, "Report not found")
+    biz = await _get_business_or_403(user["tenant_id"], doc["business_id"])
+    pdf = render_pdf(doc, biz)
+    from fastapi.responses import Response as FR
+    filename = f"{biz['name'].replace(' ', '_')}_{doc['period']}_report.pdf"
+    await audit(user["tenant_id"], "reports.export.pdf", actor_kind="user",
+                actor_user_id=user["id"], business_id=biz["id"],
+                metadata={"report_id": report_id})
+    return FR(content=pdf, media_type="application/pdf",
+              headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@app.get("/api/reports/{report_id}/csv")
+async def report_csv(report_id: str, user: dict = Depends(resolve_current_user)):
+    doc = await db.period_reports.find_one(
+        {"tenant_id": user["tenant_id"], "id": report_id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(HTTP_404_NOT_FOUND, "Report not found")
+    biz = await _get_business_or_403(user["tenant_id"], doc["business_id"])
+    csv_bytes = render_csv(doc, biz)
+    from fastapi.responses import Response as FR
+    filename = f"{biz['name'].replace(' ', '_')}_{doc['period']}_report.csv"
+    await audit(user["tenant_id"], "reports.export.csv", actor_kind="user",
+                actor_user_id=user["id"], business_id=biz["id"],
+                metadata={"report_id": report_id})
+    return FR(content=csv_bytes, media_type="text/csv",
+              headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@app.get("/api/businesses/{business_id}/report-schedules")
+async def report_schedules_get(business_id: str,
+                               user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    await admin_svc.flags_enforce(user["tenant_id"], "reports")
+    return {"schedules": await list_report_schedules(user["tenant_id"], business_id),
+            "demo_label": SCHEDULE_DEMO_LABEL}
+
+
+class SchedulePayload(BaseModel):
+    period: str
+    cadence: str
+    recipients: list[str] = []
+    enabled: bool = False
+
+
+@app.put("/api/businesses/{business_id}/report-schedules")
+async def report_schedules_put(business_id: str, payload: SchedulePayload,
+                               user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    await admin_svc.flags_enforce(user["tenant_id"], "reports")
+    if payload.period not in PERIODS:
+        raise HTTPException(HTTP_400_BAD_REQUEST, "Invalid period")
+    doc = await upsert_report_schedule(user["tenant_id"], business_id,
+                                        payload.period, payload.cadence,
+                                        payload.recipients, payload.enabled)
+    return {"schedule": doc, "demo_label": SCHEDULE_DEMO_LABEL}
+
+
+# ---------- Super Admin Console ----------
+
+@app.get("/api/admin/overview")
+async def admin_overview(user: dict = Depends(resolve_current_user)):
+    admin_svc.require_super_admin(user)
+    return await admin_svc.platform_overview()
+
+
+@app.get("/api/admin/tenants")
+async def admin_tenants(user: dict = Depends(resolve_current_user)):
+    admin_svc.require_super_admin(user)
+    return {"tenants": await admin_svc.list_tenants()}
+
+
+@app.get("/api/admin/users")
+async def admin_users(user: dict = Depends(resolve_current_user)):
+    admin_svc.require_super_admin(user)
+    return {"users": await admin_svc.list_users()}
+
+
+@app.get("/api/admin/audit-log")
+async def admin_audit_log(limit: int = 100, tenant_id: Optional[str] = None,
+                          actor_kind: Optional[str] = None,
+                          user: dict = Depends(resolve_current_user)):
+    admin_svc.require_super_admin(user)
+    return {"logs": await admin_svc.global_audit_log(limit, tenant_id, actor_kind)}
+
+
+@app.get("/api/admin/ai-usage")
+async def admin_ai_usage(limit: int = 100, tenant_id: Optional[str] = None,
+                         user: dict = Depends(resolve_current_user)):
+    admin_svc.require_super_admin(user)
+    return await admin_svc.ai_usage_logs(limit, tenant_id)
+
+
+class FeatureFlagPayload(BaseModel):
+    module: str
+    enabled: bool
+
+
+@app.put("/api/admin/tenants/{tenant_id}/flags")
+async def admin_set_flag(tenant_id: str, payload: FeatureFlagPayload,
+                         user: dict = Depends(resolve_current_user)):
+    admin_svc.require_super_admin(user)
+    flags = await admin_svc.set_flag(tenant_id, payload.module,
+                                      payload.enabled, user["id"])
+    await audit(tenant_id, "admin.flag.updated", actor_kind="user",
+                actor_user_id=user["id"],
+                metadata={"module": payload.module, "enabled": payload.enabled})
+    return {"flags": flags}
+
+
+@app.get("/api/admin/tenants/{tenant_id}/flags")
+async def admin_get_flag(tenant_id: str,
+                         user: dict = Depends(resolve_current_user)):
+    admin_svc.require_super_admin(user)
+    return {"flags": await admin_svc.get_or_create_flags(tenant_id)}
+
+
+@app.get("/api/admin/modules")
+async def admin_modules(user: dict = Depends(resolve_current_user)):
+    admin_svc.require_super_admin(user)
+    return {"modules": admin_svc.MODULES}
+

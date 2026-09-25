@@ -1,0 +1,29 @@
+{
+  "summary": "Frontend E2E verification of Phase 4 three-bug-fix pass. All three targeted fixes VERIFIED WORKING: (1) Reports PDF+CSV downloads succeed for Weekly/Daily/Monthly (page.expect_download captured Bright_Smile_Dental_{period}_report.pdf/.csv with correct binary magic bytes). (2) Continuous monitoring alerts feed produced 5 alert cards on first Sync click (severity chip + title + what-changed + action bullets + dismiss button all render) and 6 cards after 2nd sync (drift adds more). (3) Home KPI 'Open complaints' for Bright Smile Dental = 14 (>=10 threshold met, real seed=13 + drift). Business count for owner = exactly 2 (Raybotix Digital + Bright Smile Dental) — no TEST_ prefix junk businesses remain. Regression: /ai-manager, /audit, /reputation, /approvals, /reports, /settings all load with 0 console errors. Admin console loads at /admin, stats visible (9 tenants, 9 users, 3 businesses), feature-flag toggle emits 'comments → disabled' toast confirming persistence.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Alerts feed - unread counter", "issue": "After clicking dismiss on first alert card, unread-count text went from '5 new' to '6 new' (increased instead of decrementing). Likely a background poll added a new alert concurrently with dismiss, OR dismiss archives without marking-as-read. Alert cards visible count and dismiss action itself works; only the counter direction is suspicious.", "selector": "[data-testid=alerts-unread-count]", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Home (initial load for Raybotix Digital tenant)", "issues": ["Recharts prints 'width(-1) and height(-1) of chart should be greater than 0' console warnings during initial mount for Rating Trend widget — cosmetic only, no functional impact"]}
+    ]
+  },
+  "test_report_links": [],
+  "action_items": [
+    "OPTIONAL/LOW: Investigate alerts-unread-count going 5→6 immediately after a dismiss click (expected 5→4). Possibly a race with polling or dismiss endpoint not decrementing unread. Not blocking — core sync+render+dismiss flow works.",
+    "OPTIONAL: Consider giving ResponsiveContainer explicit min-width/min-height to silence Recharts width(-1) warnings on Home."
+  ],
+  "critical_code_review_comments": [
+    "Startup cleanup only removes businesses named 'TEST_*' but leaves the parent TestTenant-* tenants themselves visible in Admin > Tenants list (admin console still shows TestTenant-1790351264236, etc.). Owner-facing view is clean (2 businesses), but Admin Feature-Flags list still contains 7+ empty test tenants. If desired, cleanup should also cascade-delete tenants with TEST_/TestTenant- prefix and 0 businesses."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "n/a (frontend-only run)", "frontend": "~97% (all critical flows pass; 1 minor unread-count anomaly)"},
+  "test_credentials": "owner@brightsmile.demo / Demo!2026 ; admin@locallift.demo / Admin!2026 (both verified working)",
+  "seed_data_creation": "none — used existing demo seed",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "All three Phase-4 UI bug fixes verified. Downloads use page.expect_download successfully. Alert drift on demo tenants generates 5+ alerts per sync click. Only leftover concern: TestTenant-* parent tenants still visible in Admin console (businesses under them were cleaned up correctly, so no owner-facing impact). Also: alerts-unread-count went up (5→6) after a dismiss click — needs a quick look but not blocking.",
+  "rca of the issue": "N/A — this iteration was verification of already-shipped fixes; all three targeted bugs are resolved."
+}

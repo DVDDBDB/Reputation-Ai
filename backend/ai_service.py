@@ -159,7 +159,7 @@ def _extract_json(text: str) -> Any:
 # ---------------------------------------------------------------------------
 
 async def draft_reply(
-    review: dict, memory: dict, is_healthcare: bool
+    review: dict, memory: dict, is_healthcare: bool, protocol: Optional[dict] = None
 ) -> str:
     hc_rules = ""
     if is_healthcare:
@@ -171,16 +171,31 @@ async def draft_reply(
             "- Offer to take the conversation offline via phone or email."
         )
     approved = ", ".join(memory.get("approved_claims", [])) or "(none listed)"
-    prohibited = ", ".join(memory.get("prohibited_claims", [])) or "(none listed)"
-    tone = memory.get("tone", "Warm & Professional")
+    prohibited_all = list(memory.get("prohibited_claims", []) or [])
+    if protocol:
+        prohibited_all += list(protocol.get("user_prohibited_words", []) or [])
+    prohibited = ", ".join(prohibited_all) or "(none listed)"
+    tone = (protocol.get("tone") if protocol else None) or memory.get("tone", "Warm & Professional")
     brand = memory.get("brand_voice", "Warm, professional, concise.")
+    length_hint = "2-4 sentences"
+    if protocol:
+        lh = protocol.get("reply_length", "medium")
+        length_hint = {"short": "1-2 sentences", "medium": "2-4 sentences",
+                       "long": "4-6 sentences"}.get(lh, "2-4 sentences")
+    playbook_hint = ""
+    if protocol and protocol.get("per_rating_playbook"):
+        playbook_hint = "\nRating playbook: " + str(
+            protocol["per_rating_playbook"].get(str(review["rating"]), ""))
+    contact = ""
+    if protocol and protocol.get("contact_phone"):
+        contact = f"\nContact phone the reply may reference: {protocol['contact_phone']}"
 
     system = (
         f"You are the review-reply drafter for a local business. Brand voice: {brand}. "
         f"Tone: {tone}. You may ONLY use facts from the approved claims list. "
         f"NEVER use any wording from the prohibited claims list.{hc_rules}\n\n"
-        f"Approved claims: {approved}\nProhibited claims: {prohibited}\n\n"
-        "Reply in 2-4 sentences, first-person plural ('we'), address the reviewer by "
+        f"Approved claims: {approved}\nProhibited claims: {prohibited}{playbook_hint}{contact}\n\n"
+        f"Reply in {length_hint}, first-person plural ('we'), address the reviewer by "
         "first name if known, and end with a clear next step. Do NOT invent phone "
         "numbers or offers. Return ONLY the reply text — no preface, no quotes."
     )
@@ -467,30 +482,46 @@ async def tool_generate_review_reply(
     review_id: str, tenant_id: str, business_id: str, user_id: str,
     memory: dict, autonomy: dict, business: dict
 ) -> dict:
+    from protocols import get_or_create_protocol, protocol_prohibited_hit, protocol_high_risk_hit
     review = await db.reviews.find_one(
         {"tenant_id": tenant_id, "business_id": business_id, "id": review_id}, {"_id": 0}
     )
     if not review:
         return {"error": "review_not_found"}
+    protocol = await get_or_create_protocol(tenant_id, business_id)
     is_healthcare = (business.get("category", "").lower().find("health") >= 0
                      or business.get("category", "").lower().find("dental") >= 0)
-    reply_text = await draft_reply(review, memory, is_healthcare)
+    reply_text = await draft_reply(review, memory, is_healthcare, protocol)
     prohibited_hit = contains_prohibited(reply_text, memory.get("prohibited_claims", []))
+    proto_prohibited_hit = protocol_prohibited_hit(reply_text, protocol)
 
     # Safety + autonomy resolution
     mode = autonomy.get("review_replies", "APPROVAL")
     force_approval, reasons = detect_risk(review["text"])
-    if review["rating"] <= 1:
+    # Rating-based approval per protocol
+    approval_ratings = set(protocol.get("approval_required_ratings", [1]) or [1])
+    if review["rating"] in approval_ratings:
         force_approval = True
-        reasons.append("rating:1_star")
+        reasons.append(f"rating:{review['rating']}_star")
+    # Per-protocol high-risk user keywords also force approval
+    kw_hit = protocol_high_risk_hit(review["text"], protocol)
+    if kw_hit:
+        force_approval = True
+        reasons.append(f"user_high_risk:{kw_hit}")
     if prohibited_hit:
         force_approval = True
         reasons.append(f"prohibited_claim:{prohibited_hit}")
-        # regenerate with removal
         reply_text = reply_text.replace(prohibited_hit, "").strip() or reply_text
+    if proto_prohibited_hit:
+        force_approval = True
+        reasons.append(f"protocol_prohibited:{proto_prohibited_hit}")
+        reply_text = reply_text.replace(proto_prohibited_hit, "").strip() or reply_text
 
-    if force_approval or mode == "APPROVAL" or mode == "SUGGEST":
-        # Create approval record
+    autopost_ratings = set(protocol.get("autopost_ratings", [4, 5]) or [4, 5])
+    # If AUTOPILOT is set but rating is NOT in autopost list, still route through approval.
+    autopilot_ok = (mode == "AUTOPILOT" and review["rating"] in autopost_ratings)
+
+    if force_approval or not autopilot_ok:
         appr = Approval(
             tenant_id=tenant_id, business_id=business_id,
             type="review_reply", subject_id=review_id,
@@ -518,7 +549,7 @@ async def tool_generate_review_reply(
                     "requires_approval": True,
                     "reasons": reasons}}
 
-    # AUTOPILOT (and not forced)
+    # AUTOPILOT and rating is autopost-eligible and not forced
     await db.reviews.update_one(
         {"id": review_id},
         {"$set": {"reply_status": "published", "reply_draft": reply_text,

@@ -13,6 +13,9 @@ import {
     ArrowRight,
     Loader2,
     Zap,
+    Bell,
+    Radar,
+    X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -63,7 +66,7 @@ function KpiCard({ testid, label, value, sub, icon: Icon, accent = "indigo" }) {
 }
 
 export default function Home() {
-    const { currentBusiness } = useApp();
+    const { currentBusiness, featureFlags } = useApp();
     const nav = useNavigate();
     const [briefing, setBriefing] = useState(null);
     const [kpis, setKpis] = useState([]);
@@ -71,26 +74,70 @@ export default function Home() {
     const [pendingApprovals, setPendingApprovals] = useState(0);
     const [loading, setLoading] = useState(true);
     const [regen, setRegen] = useState(false);
+    const [alerts, setAlerts] = useState([]);
+    const [monBusy, setMonBusy] = useState(false);
+
+    const monitoringEnabled = featureFlags?.monitoring !== false;
+    // Derive unread from alerts state so dismiss + refetch never race.
+    const alertsUnread = alerts.filter((a) => !a.read).length;
 
     const load = async () => {
         if (!currentBusiness) return;
         setLoading(true);
         try {
+            const promises = [
+                api.briefing(currentBusiness.id),
+                api.kpis(currentBusiness.id),
+                api.approvals(currentBusiness.id, "pending"),
+            ];
+            if (monitoringEnabled) {
+                promises.push(api.alerts(currentBusiness.id, { limit: 10 }));
+            }
+            const results = await Promise.all(promises);
             const [{ briefing: b }, { kpis: k, open_complaints }, { approvals }] =
-                await Promise.all([
-                    api.briefing(currentBusiness.id),
-                    api.kpis(currentBusiness.id),
-                    api.approvals(currentBusiness.id, "pending"),
-                ]);
+                results;
             setBriefing(b);
             setKpis(k || []);
             setOpenComplaints(open_complaints || 0);
             setPendingApprovals(approvals?.length || 0);
+            if (monitoringEnabled) {
+                const alertData = results[3];
+                setAlerts(alertData?.alerts || []);
+            }
         } catch (e) {
             toast.error("Couldn't load your dashboard.");
         } finally {
             setLoading(false);
         }
+    };
+
+    const runMonitoring = async () => {
+        if (!currentBusiness) return;
+        setMonBusy(true);
+        try {
+            const r = await api.runMonitoring(currentBusiness.id);
+            if (r.alerts_created > 0) {
+                toast.success(`${r.alerts_created} new alert(s) generated.`);
+            } else {
+                toast.info("No significant changes detected.");
+            }
+            const alertData = await api.alerts(currentBusiness.id, { limit: 10 });
+            setAlerts(alertData?.alerts || []);
+        } catch {
+            toast.error("Monitoring sync failed.");
+        } finally {
+            setMonBusy(false);
+        }
+    };
+
+    const dismissAlert = async (aid) => {
+        // Optimistic local mark-read; server call fires-and-forgets.
+        setAlerts((prev) =>
+            prev.map((a) => (a.id === aid ? { ...a, read: true } : a)),
+        );
+        try {
+            await api.markAlertRead(aid);
+        } catch {}
     };
 
     useEffect(() => {
@@ -194,6 +241,67 @@ export default function Home() {
                     accent={openComplaints > 0 ? "rose" : "emerald"}
                 />
             </div>
+
+            {monitoringEnabled && (
+                <div
+                    className="surface rounded-2xl p-5"
+                    data-testid="alerts-feed"
+                >
+                    <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
+                        <div className="flex items-center gap-2">
+                            <div className="h-9 w-9 rounded-xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center">
+                                <Bell className="h-4 w-4 text-rose-300" />
+                            </div>
+                            <div>
+                                <div className="label-eyebrow text-rose-300">
+                                    Continuous monitoring
+                                </div>
+                                <h3 className="text-lg font-bold text-slate-100">
+                                    Alerts feed
+                                    {alertsUnread > 0 && (
+                                        <span
+                                            data-testid="alerts-unread-count"
+                                            className="ml-2 inline-flex items-center rounded-full bg-rose-500/20 border border-rose-500/40 text-rose-100 text-[10px] font-bold px-2 py-0.5"
+                                        >
+                                            {alertsUnread} new
+                                        </span>
+                                    )}
+                                </h3>
+                            </div>
+                        </div>
+                        <Button
+                            data-testid="monitoring-sync-button"
+                            onClick={runMonitoring}
+                            disabled={monBusy}
+                            variant="outline"
+                            className="border-white/10 bg-white/[0.03] hover:bg-white/[0.08] text-slate-200 gap-2"
+                        >
+                            {monBusy ? (
+                                <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                                <Radar className="h-4 w-4" />
+                            )}
+                            Sync now
+                        </Button>
+                    </div>
+                    {alerts.length === 0 ? (
+                        <div className="text-sm text-slate-500 py-6 text-center">
+                            No alerts yet — trigger a sync to check for changes.
+                        </div>
+                    ) : (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                            {alerts.slice(0, 6).map((a) => (
+                                <AlertCard
+                                    key={a.id}
+                                    alert={a}
+                                    onDismiss={() => dismissAlert(a.id)}
+                                    nav={nav}
+                                />
+                            ))}
+                        </div>
+                    )}
+                </div>
+            )}
 
             {/* Briefing + chart */}
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -386,6 +494,126 @@ function RecCard({ rec, idx, nav }) {
                 {cfg.label}
                 <ArrowRight className="h-3 w-3" />
             </button>
+        </div>
+    );
+}
+
+function AlertCard({ alert, onDismiss, nav }) {
+    const severityMap = {
+        critical: "border-rose-500/40 bg-rose-500/10 text-rose-100",
+        high: "border-rose-500/30 bg-rose-500/[0.06] text-rose-100",
+        medium: "border-amber-500/30 bg-amber-500/[0.06] text-amber-100",
+        low: "border-cyan-500/30 bg-cyan-500/[0.06] text-cyan-100",
+    };
+    // Client-side fallback map — mirrors backend _ACTION_MAP so legacy alerts
+    // still render a working primary action button.
+    const KIND_FALLBACK = {
+        rating_drop:         { can_ai_fix: true,  action_target: "reputation", action_label: "Draft replies with AI" },
+        rating_up:           { can_ai_fix: false, action_target: "reputation", action_label: "Review new 5★ reviews" },
+        new_reviews:         { can_ai_fix: true,  action_target: "approvals",  action_label: "Review AI drafts" },
+        visibility_drop:     { can_ai_fix: true,  action_target: "audit",      action_label: "Run AI audit fix" },
+        engagement_negative: { can_ai_fix: true,  action_target: "reputation", action_label: "Moderate with AI" },
+        complaints_up:       { can_ai_fix: true,  action_target: "approvals",  action_label: "Open Approvals inbox" },
+    };
+    const fb = KIND_FALLBACK[alert.kind] || {};
+    const canAiFix = alert.can_ai_fix != null ? alert.can_ai_fix : !!fb.can_ai_fix;
+    const actionTarget = alert.action_target && alert.action_target !== "none"
+        ? alert.action_target
+        : fb.action_target;
+    const actionLabel = alert.action_label || fb.action_label || (canAiFix ? "Fix with AI" : "Review");
+    const targetPath = {
+        reputation: "/reputation",
+        approvals: "/approvals",
+        audit: "/audit",
+        reports: "/reports",
+        ai_manager: "/ai-manager",
+    }[actionTarget];
+
+    return (
+        <div
+            data-testid={`alert-card-${alert.id}`}
+            className={`rounded-xl border p-4 ${severityMap[alert.severity] || severityMap.low} ${alert.read ? "opacity-60" : ""}`}
+        >
+            <div className="flex items-start gap-2">
+                <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                        <span
+                            data-testid={`alert-severity-${alert.id}`}
+                            className="label-eyebrow"
+                        >
+                            {alert.severity}
+                        </span>
+                        {canAiFix ? (
+                            <span
+                                data-testid={`alert-can-ai-fix-${alert.id}`}
+                                className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-100 text-[10px] font-bold px-2 py-0.5"
+                            >
+                                <Sparkles className="h-2.5 w-2.5" /> AI can fix
+                            </span>
+                        ) : (
+                            <span
+                                data-testid={`alert-needs-you-${alert.id}`}
+                                className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-100 text-[10px] font-bold px-2 py-0.5"
+                            >
+                                Needs you
+                            </span>
+                        )}
+                        <span className="text-[10px] mono uppercase text-slate-500">
+                            {alert.metric} · {alert.delta}
+                        </span>
+                        {alert.read && (
+                            <span className="text-[10px] mono uppercase text-slate-500">
+                                read
+                            </span>
+                        )}
+                    </div>
+                    <div className="mt-1 text-sm font-semibold">
+                        {alert.title}
+                    </div>
+                    <div className="mt-1 text-xs opacity-80">
+                        {alert.what_changed}
+                    </div>
+                    {alert.why && (
+                        <div className="mt-1 text-xs italic opacity-70">
+                            {alert.why}
+                        </div>
+                    )}
+                    {alert.actions?.length > 0 && (
+                        <ul className="mt-2 space-y-0.5 text-xs">
+                            {alert.actions.map((a, i) => (
+                                <li key={i}>· {a}</li>
+                            ))}
+                        </ul>
+                    )}
+                    <div className="mt-3 flex items-center gap-2">
+                        <button
+                            data-testid={`alert-action-${alert.id}`}
+                            onClick={() => {
+                                if (!alert.read) onDismiss?.();
+                                if (targetPath) nav(targetPath);
+                            }}
+                            className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold border transition-colors ${
+                                canAiFix
+                                    ? "bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/40 text-emerald-100"
+                                    : "bg-white/[0.06] hover:bg-white/[0.12] border-white/15 text-slate-100"
+                            }`}
+                        >
+                            {canAiFix && <Sparkles className="h-3 w-3" />}
+                            {actionLabel}
+                            <ArrowRight className="h-3 w-3" />
+                        </button>
+                        {!alert.read && (
+                            <button
+                                onClick={onDismiss}
+                                data-testid={`alert-dismiss-${alert.id}`}
+                                className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] text-slate-400 hover:text-slate-200 hover:bg-white/[0.05] border border-transparent hover:border-white/10"
+                            >
+                                Mark as read
+                            </button>
+                        )}
+                    </div>
+                </div>
+            </div>
         </div>
     );
 }

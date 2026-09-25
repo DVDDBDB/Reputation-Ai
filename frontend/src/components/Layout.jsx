@@ -12,6 +12,8 @@ import {
     LogOut,
     MapPin,
     ShieldCheck,
+    Gauge,
+    Plus,
 } from "lucide-react";
 import CommandBar from "@/components/CommandBar";
 import {
@@ -27,12 +29,13 @@ import { Badge } from "@/components/ui/badge";
 import { Toaster } from "@/components/ui/sonner";
 
 const NAV = [
-    { path: "/dashboard", label: "Home", icon: LayoutDashboard, testid: "nav-item-home" },
-    { path: "/ai-manager", label: "AI Manager", icon: Bot, testid: "nav-item-ai-manager" },
-    { path: "/reputation", label: "Reputation", icon: Star, testid: "nav-item-reputation" },
-    { path: "/approvals", label: "Approvals", icon: Inbox, testid: "nav-item-approvals" },
-    { path: "/reports", label: "Reports", icon: BarChart3, testid: "nav-item-reports" },
-    { path: "/settings", label: "Settings", icon: SettingsIcon, testid: "nav-item-settings" },
+    { path: "/dashboard", label: "Home", icon: LayoutDashboard, testid: "nav-item-home", flag: null },
+    { path: "/ai-manager", label: "AI Manager", icon: Bot, testid: "nav-item-ai-manager", flag: "ai_manager" },
+    { path: "/audit", label: "Audit", icon: Gauge, testid: "nav-item-audit", flag: "audit" },
+    { path: "/reputation", label: "Reputation", icon: Star, testid: "nav-item-reputation", flag: "reputation" },
+    { path: "/approvals", label: "Approvals", icon: Inbox, testid: "nav-item-approvals", flag: "approvals" },
+    { path: "/reports", label: "Reports", icon: BarChart3, testid: "nav-item-reports", flag: "reports" },
+    { path: "/settings", label: "Settings", icon: SettingsIcon, testid: "nav-item-settings", flag: null },
 ];
 
 export default function Layout() {
@@ -44,11 +47,15 @@ export default function Layout() {
         switchBusiness,
         switchLocation,
         logout,
+        featureFlags,
     } = useApp();
     const loc = useLocation();
     const nav = useNavigate();
 
     if (!user) return null;
+    const visibleNav = NAV.filter(
+        (n) => !n.flag || featureFlags?.[n.flag] !== false,
+    );
     const initials = (user.name || user.email || "?")
         .split(" ")
         .map((s) => s[0])
@@ -76,7 +83,7 @@ export default function Layout() {
                         </div>
                     </div>
                     <nav className="mt-6 flex flex-col gap-1">
-                        {NAV.map((n) => {
+                        {visibleNav.map((n) => {
                             const active = loc.pathname.startsWith(n.path);
                             const Icon = n.icon;
                             return (
@@ -174,6 +181,14 @@ export default function Layout() {
                                     </div>
                                 </DropdownMenuItem>
                             ))}
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem
+                                onClick={() => nav("/onboarding")}
+                                data-testid="add-company-button"
+                                className="text-indigo-300 focus:text-indigo-200"
+                            >
+                                <Plus className="h-4 w-4 mr-1.5" /> Add company
+                            </DropdownMenuItem>
                         </DropdownMenuContent>
                     </DropdownMenu>
 

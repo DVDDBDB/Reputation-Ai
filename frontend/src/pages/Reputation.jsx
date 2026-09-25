@@ -20,6 +20,14 @@ import {
     SelectTrigger,
     SelectValue,
 } from "@/components/ui/select";
+import {
+    Tabs,
+    TabsContent,
+    TabsList,
+    TabsTrigger,
+} from "@/components/ui/tabs";
+import ReplyProtocol from "@/pages/ReplyProtocol";
+import Comments from "@/pages/Comments";
 import { toast } from "sonner";
 
 const RATING_COLORS = ["", "rose", "rose", "amber", "emerald", "emerald"];
@@ -69,70 +77,94 @@ export default function Reputation() {
                 <div>
                     <div className="label-eyebrow text-indigo-300">Reputation</div>
                     <h1 className="mt-1 text-3xl font-extrabold text-slate-50 tracking-tight">
-                        Every review, AI-analysed
+                        Reviews · Reply Protocol · Instagram Comments
                     </h1>
                     <p className="mt-2 text-sm text-slate-400">
-                        Filter, review, and let AI draft context-aware replies.
+                        AI-analysed, guardrail-safe, provenance-labelled.
                     </p>
                 </div>
             </div>
 
-            <div className="surface rounded-2xl p-4 flex items-center gap-3 flex-wrap">
-                <Filter className="h-4 w-4 text-slate-500" />
-                <FilterSelect
-                    testid="review-filter-rating"
-                    label="Rating"
-                    value={rating}
-                    onChange={setRating}
-                    options={[
-                        { v: "all", l: "All ratings" },
-                        { v: "5", l: "5 ★" },
-                        { v: "4", l: "4 ★" },
-                        { v: "3", l: "3 ★" },
-                        { v: "2", l: "2 ★" },
-                        { v: "1", l: "1 ★" },
-                    ]}
-                />
-                <FilterSelect
-                    testid="review-filter-sentiment"
-                    label="Sentiment"
-                    value={sentiment}
-                    onChange={setSentiment}
-                    options={[
-                        { v: "all", l: "All sentiment" },
-                        { v: "positive", l: "Positive" },
-                        { v: "neutral", l: "Neutral" },
-                        { v: "negative", l: "Negative" },
-                    ]}
-                />
-                <FilterSelect
-                    testid="review-filter-reply-status"
-                    label="Reply status"
-                    value={replyStatus}
-                    onChange={setReplyStatus}
-                    options={[
-                        { v: "all", l: "All" },
-                        { v: "unreplied", l: "Unreplied" },
-                        { v: "pending", l: "Pending approval" },
-                        { v: "published", l: "Published" },
-                    ]}
-                />
-                <div className="ml-auto text-xs text-slate-500 mono">
-                    {reviews.length} reviews
-                </div>
-            </div>
+            <Tabs defaultValue="reviews" className="w-full">
+                <TabsList className="bg-white/[0.03] border border-white/10">
+                    <TabsTrigger value="reviews" data-testid="reputation-tab-reviews">
+                        Reviews
+                    </TabsTrigger>
+                    <TabsTrigger value="protocol" data-testid="reputation-tab-protocol">
+                        Reply Protocol
+                    </TabsTrigger>
+                    <TabsTrigger value="comments" data-testid="reputation-tab-comments">
+                        Instagram Comments
+                    </TabsTrigger>
+                </TabsList>
 
-            {loading ? (
-                <div className="text-center py-16 text-slate-500">
-                    <Loader2 className="h-6 w-6 animate-spin mx-auto" />
-                </div>
-            ) : (
-                <div className="space-y-4">
-                    {reviews.map((r) => (
-                        <ReviewCard key={r.id} r={r} onChange={load} />
-                    ))}
-                </div>
-            )}
+                <TabsContent value="reviews" className="mt-6 space-y-6">
+                    <div className="surface rounded-2xl p-4 flex items-center gap-3 flex-wrap">
+                        <Filter className="h-4 w-4 text-slate-500" />
+                        <FilterSelect
+                            testid="review-filter-rating"
+                            label="Rating"
+                            value={rating}
+                            onChange={setRating}
+                            options={[
+                                { v: "all", l: "All ratings" },
+                                { v: "5", l: "5 ★" },
+                                { v: "4", l: "4 ★" },
+                                { v: "3", l: "3 ★" },
+                                { v: "2", l: "2 ★" },
+                                { v: "1", l: "1 ★" },
+                            ]}
+                        />
+                        <FilterSelect
+                            testid="review-filter-sentiment"
+                            label="Sentiment"
+                            value={sentiment}
+                            onChange={setSentiment}
+                            options={[
+                                { v: "all", l: "All sentiment" },
+                                { v: "positive", l: "Positive" },
+                                { v: "neutral", l: "Neutral" },
+                                { v: "negative", l: "Negative" },
+                            ]}
+                        />
+                        <FilterSelect
+                            testid="review-filter-reply-status"
+                            label="Reply status"
+                            value={replyStatus}
+                            onChange={setReplyStatus}
+                            options={[
+                                { v: "all", l: "All" },
+                                { v: "unreplied", l: "Unreplied" },
+                                { v: "pending", l: "Pending approval" },
+                                { v: "published", l: "Published" },
+                            ]}
+                        />
+                        <div className="ml-auto text-xs text-slate-500 mono">
+                            {reviews.length} reviews
+                        </div>
+                    </div>
+
+                    {loading ? (
+                        <div className="text-center py-16 text-slate-500">
+                            <Loader2 className="h-6 w-6 animate-spin mx-auto" />
+                        </div>
+                    ) : (
+                        <div className="space-y-4">
+                            {reviews.map((r) => (
+                                <ReviewCard key={r.id} r={r} onChange={load} />
+                            ))}
+                        </div>
+                    )}
+                </TabsContent>
+
+                <TabsContent value="protocol" className="mt-6">
+                    <ReplyProtocol />
+                </TabsContent>
+
+                <TabsContent value="comments" className="mt-6">
+                    <Comments />
+                </TabsContent>
+            </Tabs>
         </div>
     );
 }
