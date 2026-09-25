@@ -1,0 +1,201 @@
+{
+  "project_title": "LocalLift AI - Phase 1 Multi-Tenant Local Business AI Marketing SaaS",
+  "archetype": "THE PERFORMANCE PRO x SWISS HIGH-CONTRAST (Linear-Quality Tactical AI Copilot)",
+  "theme_strategy": {
+    "default_mode": "dark",
+    "supported_modes": ["dark", "light"],
+    "rationale": "Deep slate/black zinc base (#090D16) provides a command-center context where vibrant status colors (emerald for verified/autopilot, amber for pending human approval, rose for legal/medical risks, cobalt for AI copilot execution) pop with high legibility without visual fatigue."
+  },
+  "typography": {
+    "font_family_heading": "Plus Jakarta Sans, sans-serif",
+    "font_family_body": "Inter, sans-serif",
+    "font_family_mono": "JetBrains Mono, monospace",
+    "google_fonts_url": "https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap",
+    "rules": {
+      "H1": "text-3xl sm:text-4xl lg:text-5xl font-extrabold tracking-tight text-slate-100",
+      "H2": "text-xl sm:text-2xl font-bold tracking-tight text-slate-100",
+      "H3": "text-lg sm:text-xl font-semibold tracking-tight text-slate-200",
+      "H4": "text-base font-semibold text-slate-200",
+      "body": "text-sm text-slate-400 leading-relaxed",
+      "small_label": "text-xs font-mono uppercase tracking-widest text-slate-500",
+      "ai_response_body": "text-sm text-slate-200 font-sans leading-relaxed"
+    }
+  },
+  "colors": {
+    "background_dark": "#0B0F19",
+    "surface_dark": "#111827",
+    "surface_elevated": "#1F2937",
+    "border_dark": "rgba(255, 255, 255, 0.08)",
+    "border_highlight": "rgba(99, 102, 241, 0.25)",
+    "primary_indigo": {
+      "50": "#EEF2FF",
+      "500": "#6366F1",
+      "600": "#4F46E5",
+      "700": "#4338CA"
+    },
+    "emerald_success": {
+      "500": "#10B981",
+      "900": "#064E3B",
+      "bg_alpha": "rgba(16, 185, 129, 0.12)"
+    },
+    "amber_approval": {
+      "500": "#F59E0B",
+      "900": "#78350F",
+      "bg_alpha": "rgba(245, 158, 11, 0.12)"
+    },
+    "rose_risk": {
+      "500": "#F43F5E",
+      "900": "#881337",
+      "bg_alpha": "rgba(244, 63, 94, 0.15)"
+    },
+    "cyan_ai": {
+      "400": "#38BDF8",
+      "500": "#06B6D4",
+      "bg_alpha": "rgba(56, 189, 248, 0.1)"
+    },
+    "text_dark": {
+      "primary": "#F9FAFB",
+      "secondary": "#9CA3AF",
+      "muted": "#6B7280"
+    }
+  },
+  "layout_architecture": {
+    "sidebar": {
+      "position": "fixed left-0 top-0 bottom-0 w-64 z-40 bg-[#0B0F19] border-r border-slate-800/60 p-4 flex flex-col justify-between",
+      "allowed_nav_items": [
+        {"name": "Home", "path": "/", "icon": "LayoutDashboard"},
+        {"name": "AI Manager", "path": "/ai-manager", "icon": "Bot"},
+        {"name": "Reputation", "path": "/reputation", "icon": "Star"},
+        {"name": "Approvals", "path": "/approvals", "icon": "Inbox", "badge": "pending_count"},
+        {"name": "Reports", "path": "/reports", "icon": "BarChart3"},
+        {"name": "Settings", "path": "/settings", "icon": "Settings"}
+      ]
+    },
+    "top_bar": {
+      "position": "sticky top-0 z-30 h-16 bg-[#0B0F19]/90 backdrop-blur-md border-b border-slate-800/60 px-6 flex items-center justify-between ml-64",
+      "elements": [
+        "Business & Location Switcher (Select: Bright Smile Dental vs Bistro 22)",
+        "Location Selector Dropdown (e.g., Downtown Branch, Westside Office, Northside Clinic)",
+        "AI Autopilot Status Indicator Pill (Active Autopilot / Approval Required)",
+        "Quick Action Trigger & User Profile / Google Account Sync Status"
+      ]
+    },
+    "main_content_area": "ml-64 p-8 min-h-[calc(100vh-4rem)] pb-28 bg-[#090D16]",
+    "persistent_command_bar": {
+      "position": "fixed bottom-4 left-72 right-8 z-50 max-w-4xl mx-auto",
+      "style": "bg-[#111827]/95 border border-indigo-500/30 rounded-2xl shadow-2xl backdrop-blur-xl p-3 flex items-center gap-3 ring-1 ring-white/10"
+    }
+  },
+  "key_screens_design": {
+    "Home": {
+      "grid": "grid grid-cols-1 md:grid-cols-12 gap-6",
+      "sections": [
+        "AI Daily Briefing Card (col-span-12): Plain-language morning narrative + 'What Happened', 'Why', 'What Should I Do?' cards with 1-click execution",
+        "KPI Grid (col-span-12 md:col-span-3 x 4 cards): Rating (e.g. 4.6 ★), Google Reviews Count (+40 total, 1-5 star spread), Visibility Score (84%), Open Complaints (2 active)",
+        "Legal & Medical Risk Banner (col-span-12): High Priority alert card for medical error accusation review draft requiring human approval",
+        "Recent AI Executions Stream (col-span-12 md:col-span-8): Audit trail of auto-generated replies and sentiment tags",
+        "Quick Actions Panel (col-span-12 md:col-span-4): Manual override, run review scan, draft campaign"
+      ]
+    },
+    "AI_Manager": {
+      "mode": "Dedicated Copilot Workspace + Interactive Tool Call Cards",
+      "features": [
+        "Interactive Chat Stream with streaming response simulation",
+        "Tool-Execution Action Cards: Displays structured parameters (e.g., Target Platform, Reply Text, Risk Assessment, Autopilot Level) inline with Approve, Edit, or Reject buttons",
+        "Preset Prompt Chips: 'Analyze star rating dip last week', 'Draft response to legal complaint', 'Generate weekly local SEO post', 'Explain HIPAA reply constraints'"
+      ]
+    },
+    "Reputation": {
+      "features": [
+        "Filter Bar: Star Rating (1-5), Sentiment (Positive, Neutral, Risk), Location, Reply Status (Pending, Replied, Flagged)",
+        "Review Card: Star badges, Google reviewer avatar/name, location pill, complaint trigger badge, AI Risk Score",
+        "AI Reply Draft Box: Editable textarea pre-filled with AI contextual reply draft according to medical/dental safety rules + 'Approve & Post' / 'Regenerate' / 'Escalate'"
+      ]
+    },
+    "Complaints": {
+      "features": [
+        "Auto-created from 1-2 star reviews or keyword triggers (e.g. 'lawsuit', 'root canal pain', 'billing scam')",
+        "Severity Badges: Critical (Legal/Medical Risk), High, Medium",
+        "Pattern Insights Card: Cluster analysis showing top complaints ('Wait time > 45 mins', 'Billing confusion')",
+        "Resolution Workflow: Link to Approval Inbox, assigned AI action"
+      ]
+    },
+    "Approval_Inbox": {
+      "features": [
+        "Unified Queue for pending actions across all locations",
+        "Action Card: Action type (Google Review Reply, Marketing Post, Complaint Escalation), Reason for Hold (e.g. 'Contains medical advice claim', 'Autopilot requires approval for < 3 star reviews')",
+        "3-Way Control: [ Approve & Execute ], [ Edit & Send ], [ Reject & Teach AI ]"
+      ]
+    },
+    "Reports": {
+      "features": [
+        "5-Section Weekly AI Executive Report: Executive Summary, Review Sentiment Breakdown, Complaint Patterns, SEO & Visibility Impact, Recommended Strategy",
+        "Ask-Your-Data Q&A Console: Interactive prompt input allowing users to question their metrics (e.g. 'Which location had the highest negative reviews in March?')"
+      ]
+    },
+    "Settings": {
+      "sections": [
+        "Autonomy Settings Matrix: Per action type (Google Review Replies 4-5 Stars, Google Review Replies 1-3 Stars, Legal Risk Flagging, Weekly Reports) with toggles for [ SUGGEST ], [ APPROVAL ], [ AUTOPILOT ]",
+        "AI Brand Memory: Tone sliders (Warm & Professional vs Formal & Direct), Prohibited Words/Claims, Business Unique Selling Propositions",
+        "Integrations Status: Google Business Profile (showing 'Demo Data — Connect Google Account'), Yelp, Facebook Local"
+      ]
+    }
+  },
+  "seed_data_profiles": {
+    "Tenant_1": {
+      "name": "Bright Smile Dental",
+      "category": "Healthcare / Dental Practice",
+      "locations": ["Downtown Clinic", "Westside Dental Hub", "Northside Family Dental"],
+      "reviews_sample_count": 42,
+      "special_case": "Includes a 1-star legal/medical risk review alleging improper procedure, flagged immediately for human Approval Inbox."
+    },
+    "Tenant_2": {
+      "name": "Bistro 22 Artisanal Kitchen",
+      "category": "Hospitality / Restaurant",
+      "locations": ["Main Street Bistro", "Harbor View Cafe"],
+      "reviews_sample_count": 35,
+      "special_case": "High-volume food quality and wait time feedback requiring auto-responses and complaint pattern clustering."
+    }
+  },
+  "media": {
+    "dental_office_hero": "https://images.pexels.com/photos/6809652/pexels-photo-6809652.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+    "dental_clinic_modern": "https://images.unsplash.com/photo-1762625570087-6d98fca29531?crop=entropy&cs=srgb&fm=jpg&q=85",
+    "restaurant_bistro": "https://images.unsplash.com/photo-1552566626-52f8b828add9?crop=entropy&cs=srgb&fm=jpg&q=85",
+    "avatars": [
+      "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=150&q=80",
+      "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=150&q=80",
+      "https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&w=150&q=80"
+    ]
+  },
+  "testing_and_attributes": {
+    "rule": "Every interactive button, tab, input, card, badge, select option, modal trigger, and data metric MUST include explicit kebab-case `data-testid` attributes.",
+    "examples": [
+      "data-testid=\"tenant-switcher-dropdown\"",
+      "data-testid=\"location-switcher-select\"",
+      "data-testid=\"ai-command-bar-input\"",
+      "data-testid=\"ai-command-bar-submit-button\"",
+      "data-testid=\"approval-item-approve-button\"",
+      "data-testid=\"approval-item-reject-button\"",
+      "data-testid=\"autonomy-toggle-google-reviews\"",
+      "data-testid=\"review-reply-textarea\"",
+      "data-testid=\"review-reply-submit-button\"",
+      "data-testid=\"kpi-card-rating\"",
+      "data-testid=\"kpi-card-complaints\"",
+      "data-testid=\"nav-item-home\"",
+      "data-testid=\"nav-item-ai-manager\"",
+      "data-testid=\"nav-item-reputation\"",
+      "data-testid=\"nav-item-approvals\"",
+      "data-testid=\"nav-item-reports\"",
+      "data-testid=\"nav-item-settings\""
+    ]
+  },
+  "instructions_to_main_agent": [
+    "Build a production-grade React application in .js format matching the requested Phase 1 SaaS architecture.",
+    "Implement tenant switcher in the top bar to easily swap between 'Bright Smile Dental' and 'Bistro 22 Artisanal Kitchen' with live state updating across all 6 main routes.",
+    "Ensure persistent Left Sidebar has ONLY: Home, AI Manager, Reputation, Approvals, Reports, Settings.",
+    "Ensure the Persistent AI Command Bar is rendered globally across all screens and allows quick querying or triggering actions.",
+    "Ensure all 14 requested key functionalities (Auth simulation, Tenant switcher, AI Daily Briefing, KPI cards, AI Command bar, AI Manager chat with tool cards, Reputation list with AI reply drafts, Complaint list with pattern insights, Approval Inbox, Autonomy settings toggles, AI Memory settings, Weekly business report, Legal/medical risk flags) are fully functional with rich realistic seed data.",
+    "Use Lucide icons, Sonner for toast notifications, and Tailwind styling according to this design guidelines spec.",
+    "Every interactive element MUST have a clear `data-testid`."
+  ]
+}

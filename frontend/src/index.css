@@ -1,0 +1,129 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap");
+
+@layer base {
+    :root {
+        --background: 224 44% 6%;
+        --foreground: 210 20% 96%;
+        --card: 220 30% 10%;
+        --card-foreground: 210 20% 96%;
+        --popover: 220 30% 10%;
+        --popover-foreground: 210 20% 96%;
+        --primary: 240 84% 67%;
+        --primary-foreground: 210 20% 98%;
+        --secondary: 217 19% 20%;
+        --secondary-foreground: 210 20% 96%;
+        --muted: 217 19% 16%;
+        --muted-foreground: 217 10% 65%;
+        --accent: 190 90% 50%;
+        --accent-foreground: 220 30% 10%;
+        --destructive: 350 89% 60%;
+        --destructive-foreground: 210 20% 98%;
+        --border: 220 15% 20%;
+        --input: 220 15% 20%;
+        --ring: 240 84% 67%;
+        --chart-1: 240 84% 67%;
+        --chart-2: 190 90% 50%;
+        --chart-3: 158 64% 52%;
+        --chart-4: 43 96% 56%;
+        --chart-5: 350 89% 60%;
+        --radius: 0.75rem;
+    }
+}
+
+@layer base {
+    * {
+        @apply border-border;
+    }
+    html,
+    body,
+    #root {
+        min-height: 100vh;
+        background-color: #090d16;
+    }
+    body {
+        font-family:
+            "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+        color: hsl(var(--foreground));
+        -webkit-font-smoothing: antialiased;
+        -moz-osx-font-smoothing: grayscale;
+    }
+    h1,
+    h2,
+    h3,
+    h4 {
+        font-family:
+            "Plus Jakarta Sans", "Inter", ui-sans-serif, system-ui,
+            -apple-system, sans-serif;
+        letter-spacing: -0.01em;
+    }
+    code,
+    .mono {
+        font-family:
+            "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    ::selection {
+        background: rgba(99, 102, 241, 0.35);
+    }
+}
+
+@layer utilities {
+    .grain {
+        background-image:
+            radial-gradient(
+                rgba(255, 255, 255, 0.02) 1px,
+                transparent 1px
+            ),
+            radial-gradient(rgba(255, 255, 255, 0.02) 1px, transparent 1px);
+        background-size:
+            3px 3px,
+            5px 5px;
+        background-position:
+            0 0,
+            1px 1px;
+    }
+    .surface {
+        background: linear-gradient(
+            180deg,
+            rgba(31, 41, 55, 0.55) 0%,
+            rgba(17, 24, 39, 0.9) 100%
+        );
+        border: 1px solid rgba(255, 255, 255, 0.06);
+    }
+    .glow-indigo {
+        box-shadow:
+            0 0 0 1px rgba(99, 102, 241, 0.25),
+            0 12px 40px -12px rgba(99, 102, 241, 0.55);
+    }
+    .scroll-invisible::-webkit-scrollbar {
+        width: 4px;
+        height: 4px;
+    }
+    .scroll-invisible::-webkit-scrollbar-thumb {
+        background: rgba(255, 255, 255, 0.08);
+        border-radius: 6px;
+    }
+    .label-eyebrow {
+        @apply text-[10px] font-mono uppercase tracking-[0.2em] text-slate-500;
+    }
+    .fade-in {
+        animation: fadeIn 400ms ease-out both;
+    }
+    @keyframes fadeIn {
+        from {
+            opacity: 0;
+            transform: translateY(4px);
+        }
+        to {
+            opacity: 1;
+            transform: none;
+        }
+    }
+}
+
+[data-emergent-splash] {
+    display: none !important;
+}
