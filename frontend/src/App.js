@@ -21,6 +21,8 @@ import Settings from "@/pages/Settings";
 import Onboarding from "@/pages/Onboarding";
 import Audit from "@/pages/Audit";
 import AdminConsole from "@/pages/AdminConsole";
+import CompanyProfile from "@/pages/CompanyProfile";
+import Inbox from "@/pages/Inbox";
 import { Loader2 } from "lucide-react";
 
 function ProtectedShell() {
@@ -96,6 +98,8 @@ function Router() {
                 <Route path="approvals" element={<Approvals />} />
                 <Route path="reports" element={<Reports />} />
                 <Route path="settings" element={<Settings />} />
+                <Route path="company-profile" element={<CompanyProfile />} />
+                <Route path="inbox" element={<Inbox />} />
             </Route>
             <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

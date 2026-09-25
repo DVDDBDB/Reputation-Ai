@@ -6,6 +6,7 @@ import {
     Bot,
     Star,
     Inbox,
+    MessageCircle,
     BarChart3,
     Settings as SettingsIcon,
     ChevronDown,
@@ -14,6 +15,7 @@ import {
     ShieldCheck,
     Gauge,
     Plus,
+    Building2,
 } from "lucide-react";
 import CommandBar from "@/components/CommandBar";
 import {
@@ -33,8 +35,10 @@ const NAV = [
     { path: "/ai-manager", label: "AI Manager", icon: Bot, testid: "nav-item-ai-manager", flag: "ai_manager" },
     { path: "/audit", label: "Audit", icon: Gauge, testid: "nav-item-audit", flag: "audit" },
     { path: "/reputation", label: "Reputation", icon: Star, testid: "nav-item-reputation", flag: "reputation" },
+    { path: "/inbox", label: "Inbox", icon: MessageCircle, testid: "nav-item-inbox", flag: null },
     { path: "/approvals", label: "Approvals", icon: Inbox, testid: "nav-item-approvals", flag: "approvals" },
     { path: "/reports", label: "Reports", icon: BarChart3, testid: "nav-item-reports", flag: "reports" },
+    { path: "/company-profile", label: "Company Profile", icon: Building2, testid: "nav-item-company-profile", flag: null },
     { path: "/settings", label: "Settings", icon: SettingsIcon, testid: "nav-item-settings", flag: null },
 ];
 

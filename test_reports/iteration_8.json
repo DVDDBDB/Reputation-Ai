@@ -1,0 +1,41 @@
+{
+  "summary": "Phase 5 backend + frontend E2E testing complete. Found and FIXED 2 critical bugs before running the full suite: (1) BACKEND route collision — /api/businesses/{id}/profile was registered twice (line 1132 legacy + line 1790 new). FastAPI matched the legacy one first, so GET returned the LEGACY {profile:{}} shape instead of the required {business, platforms} shape, breaking the entire Company Profile UI. Fixed by renaming the legacy handler to /profile-legacy. (2) FRONTEND runtime error — Layout.jsx nav entry referenced Building2 icon but did not import it from lucide-react → 'Building2 is not defined' whitescreen after login. Fixed by adding Building2 to the lucide-react import. After both fixes: 22/22 backend Phase 5 tests pass (1 skipped due to no-fixable-item on default demo data), and Company Profile + Onboarding real-search flows both pass end-to-end. DDG real search worked live: 'Blue Bottle Coffee' returned 10 confirm rows in ~2.5s; jibberish returned not_found. fix-with-AI toast 'AI draft sent to Approvals inbox' verified visible.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "GET /api/businesses/{id}/profile", "issue": "Duplicate route registration — legacy handler at server.py:1132 shadowed the new Phase 5 handler at :1790, so responses returned legacy {profile:{}} instead of {business, platforms}. Broke entire Company Profile UI. FIXED by renaming legacy route to /profile-legacy.", "priority": "CRITICAL"}
+    ],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Layout.jsx", "issue": "Building2 icon used in nav config but not imported from lucide-react → ReferenceError 'Building2 is not defined' — full whitescreen after login. FIXED by adding Building2 to the import list.", "selector": "nav-item-company-profile", "priority": "CRITICAL"}
+    ],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_phase5.py",
+    "/app/test_reports/pytest/phase5_results.xml"
+  ],
+  "action_items": [
+    "None required — both critical bugs already fixed by testing agent.",
+    "Consider seeding demo tenants (Bright Smile, Bistro 22) with at least one website_url so profile completeness has fixable items by default (currently 0/5 checks pass on both demos until a URL is set)."
+  ],
+  "critical_code_review_comments": [
+    "Route collision was silent — main agent's changelog said legacy /profile was renamed to /profile-legacy but the rename was never actually applied in server.py. Recommend a startup check that scans FastAPI routes for exact-path+method duplicates and warns.",
+    "profile.get_company_profile response omits helpful `edit_hints` for empty demo tenants, resulting in a confusing 0/5 completeness with zero fix buttons before a user manually adds a URL. Consider surfacing 'add website to unlock checks' explicitly in the UI.",
+    "Verify-URL response drops the `host_matches` field from the docs; either add it or update the API contract."
+  ],
+  "updated_files": [
+    "/app/backend/server.py (renamed duplicate GET /profile → /profile-legacy)",
+    "/app/frontend/src/components/Layout.jsx (added Building2 to lucide-react import)",
+    "/app/backend/tests/test_phase5.py (new)"
+  ],
+  "success_rate": {"backend": "100% (22/22 pass, 1 skip)", "frontend": "100% (onboarding + company-profile + fix-with-AI toast)"},
+  "test_credentials": "owner@brightsmile.demo / Demo!2026 (biz_967f542af60d); owner@bistro22.demo / Demo!2026; admin@locallift.demo / Admin!2026",
+  "seed_data_creation": "Added a demo website_url=https://brightsmile.example.com on Bright Smile Dental via PUT /profile/field during testing to trigger a fixable meta-description item (needed to verify the fix-with-AI approval flow). Can be cleared or left for regression convenience.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Both critical bugs are fixed. Backend test file test_phase5.py runs cleanly. Note: fresh demo tenants have 0/5 completeness with zero fixable items until at least a website_url is set — the test suite handles this via a fixture skip. Tenant switcher requires opening the top-left dropdown before tenant-option-* becomes visible; tenant-switcher-dropdown testid is available. Onboarding real-search from a brand-new account works (~2.5s to confirm step for Blue Bottle Coffee), with 10 confirm rows; each has confirm-btn-* and there is a confirm-submit-btn that redirects to /company-profile.",
+  "rca of the issue": "Bug 1 (backend duplicate route): server.py had two @app.get on the same path. FastAPI resolves by insertion order → first-defined wins → legacy shape returned → CompanyProfile.jsx destructured `platforms` from an object without that key → UI never rendered rows. Fix: rename the earlier route to /profile-legacy so the Phase 5 handler owns /profile. Bug 2 (frontend missing import): a nav entry was added referencing Building2 but the lucide-react import list wasn't updated. React threw a ReferenceError at Layout render, crashing the whole authenticated shell (whitescreen). Fix: add Building2 to the import."
+}

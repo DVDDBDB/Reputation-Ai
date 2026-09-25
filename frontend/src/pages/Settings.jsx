@@ -10,6 +10,7 @@ import {
     Trash2,
     Plus,
     RefreshCw,
+    MessageCircle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -269,14 +270,22 @@ export default function Settings() {
                 </TabsContent>
 
                 <TabsContent value="integrations" className="mt-6 space-y-3">
-                    {integrations && integrations.map((c) => (
-                        <IntegrationCard
-                            key={c.provider}
-                            card={c}
-                            businessId={currentBusiness.id}
-                            onChange={load}
-                        />
-                    ))}
+                    {integrations && integrations.map((c) =>
+                        c.provider === "whatsapp" ? (
+                            <WhatsAppCard
+                                key={c.provider}
+                                card={c}
+                                businessId={currentBusiness.id}
+                                onChange={load}
+                            />
+                        ) : (
+                            <IntegrationCard
+                                key={c.provider}
+                                card={c}
+                                businessId={currentBusiness.id}
+                                onChange={load}
+                            />
+                        ))}
                 </TabsContent>
             </Tabs>
         </div>
@@ -403,8 +412,214 @@ function IntegrationCard({ card, businessId, onChange }) {
     );
 }
 
-function ClaimsEditor({ title, testid, items, onChange, color }) {
-    const [draft, setDraft] = useState("");
+function WhatsAppCard({ card, businessId, onChange }) {
+    const [conn, setConn] = useState(null);
+    const [loading, setLoading] = useState(true);
+    const [busy, setBusy] = useState(null);
+    const [showForm, setShowForm] = useState(false);
+    const [form, setForm] = useState({
+        phone_number_id: "",
+        business_account_id: "",
+        access_token: "",
+        display_number: "",
+    });
+
+    const load = async () => {
+        setLoading(true);
+        try {
+            const r = await api.waConnection(businessId);
+            setConn(r.connection);
+        } catch { /* ignore */ }
+        finally { setLoading(false); }
+    };
+    useEffect(() => { load(); }, [businessId]); // eslint-disable-line
+
+    const save = async () => {
+        setBusy("save");
+        try {
+            const r = await api.waSaveConnection(businessId, form);
+            setConn(r.connection);
+            toast.success("Credentials saved (encrypted).");
+            setShowForm(false);
+            setForm({ ...form, access_token: "" });
+            onChange?.();
+        } catch (e) {
+            toast.error(e?.response?.data?.detail || "Save failed.");
+        } finally { setBusy(null); }
+    };
+    const verify = async () => {
+        setBusy("verify");
+        try {
+            const r = await api.waVerify(businessId);
+            setConn(r.connection);
+            if (r.result?.ok) {
+                toast.success(`Live — verified with Meta (${r.result.meta_payload?.display_phone_number || "OK"})`);
+            } else {
+                toast.error(`Verification failed: ${r.result?.error || "unknown"}`);
+            }
+        } catch { toast.error("Verify call failed."); }
+        finally { setBusy(null); }
+    };
+    const disconnect = async () => {
+        setBusy("disconnect");
+        try {
+            const r = await api.waDisconnect(businessId);
+            setConn(r.connection);
+            toast.success("Disconnected.");
+            onChange?.();
+        } catch { toast.error("Disconnect failed."); }
+        finally { setBusy(null); }
+    };
+
+    const isConnected = conn?.status === "connected";
+    const isError = conn?.status === "error";
+    const backend = process.env.REACT_APP_BACKEND_URL || "";
+    const webhookUrl = `${backend}/api/webhooks/whatsapp/${businessId}`;
+
+    return (
+        <div data-testid="integration-card-whatsapp"
+             className="surface rounded-2xl p-5">
+            <div className="flex items-start gap-4">
+                <div className="h-10 w-10 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center shrink-0">
+                    <MessageCircle className="h-4 w-4 text-emerald-300" />
+                </div>
+                <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-sm font-semibold text-slate-100">WhatsApp Business API</span>
+                        <Badge
+                            variant="outline"
+                            data-testid="integration-status-whatsapp"
+                            className={
+                                isConnected
+                                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
+                                    : isError
+                                    ? "border-rose-500/30 bg-rose-500/10 text-rose-200"
+                                    : "border-white/10 text-slate-400"
+                            }>
+                            {isConnected ? "Live" : isError ? "Error" : "Simulation"}
+                        </Badge>
+                        <Badge className="bg-amber-500/15 border border-amber-500/30 text-amber-200 text-[10px]"
+                               data-testid="whatsapp-honesty-label">
+                            {conn?.honesty_label || "Simulation — connect WhatsApp Business API to go live"}
+                        </Badge>
+                    </div>
+                    <div className="mt-2 grid grid-cols-2 md:grid-cols-4 gap-x-4 gap-y-1 text-[11px] text-slate-500">
+                        <div>
+                            <span className="mono uppercase tracking-widest text-slate-600">Phone No. ID</span>
+                            <div className="text-slate-300 mono">{conn?.phone_number_id || "—"}</div>
+                        </div>
+                        <div>
+                            <span className="mono uppercase tracking-widest text-slate-600">Access token</span>
+                            <div className="text-slate-300 mono" data-testid="wa-token-masked">{conn?.access_token_masked || "—"}</div>
+                        </div>
+                        <div>
+                            <span className="mono uppercase tracking-widest text-slate-600">Display #</span>
+                            <div className="text-slate-300">{conn?.meta_display_phone_number || conn?.display_number || "—"}</div>
+                        </div>
+                        <div>
+                            <span className="mono uppercase tracking-widest text-slate-600">Quality</span>
+                            <div className="text-slate-300">{conn?.meta_quality_rating || "—"}</div>
+                        </div>
+                    </div>
+                    {isError && conn?.verification_error && (
+                        <div className="mt-3 rounded-xl bg-rose-500/[0.06] border border-rose-500/20 p-2.5 text-[11px] text-rose-200"
+                             data-testid="wa-verification-error">
+                            Meta reported: {conn.verification_error}
+                        </div>
+                    )}
+                </div>
+                <div className="flex flex-col gap-1.5 shrink-0">
+                    <Button size="sm" onClick={() => setShowForm(!showForm)}
+                        data-testid="wa-edit-creds"
+                        className="bg-indigo-500 hover:bg-indigo-400 text-white gap-1.5 h-8">
+                        <Plug className="h-3 w-3" />
+                        {conn?.phone_number_id ? "Update credentials" : "Add credentials"}
+                    </Button>
+                    {conn?.phone_number_id && (
+                        <>
+                            <Button size="sm" variant="outline" onClick={verify} disabled={busy === "verify"}
+                                data-testid="wa-verify-btn"
+                                className="border-white/10 bg-white/5 hover:bg-white/10 text-slate-100 gap-1.5 h-8">
+                                {busy === "verify" ? <Loader2 className="h-3 w-3 animate-spin" /> : <ShieldCheck className="h-3 w-3" />}
+                                Verify with Meta
+                            </Button>
+                            <Button size="sm" variant="outline" onClick={disconnect} disabled={busy === "disconnect"}
+                                data-testid="wa-disconnect-btn"
+                                className="border-rose-500/30 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20 gap-1.5 h-8">
+                                <Trash2 className="h-3 w-3" /> Disconnect
+                            </Button>
+                        </>
+                    )}
+                </div>
+            </div>
+
+            {showForm && (
+                <div className="mt-4 pt-4 border-t border-white/5 space-y-3" data-testid="wa-form">
+                    <div className="text-[11px] text-slate-400 flex items-center gap-2">
+                        <ShieldCheck className="h-3 w-3 text-emerald-300" />
+                        The access token is stored encrypted at rest and never returned to the browser. You'll see only the last 4 characters after saving.
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <div>
+                            <Label className="text-xs text-slate-400">Phone Number ID</Label>
+                            <Input data-testid="wa-input-phone-id" value={form.phone_number_id}
+                                onChange={(e) => setForm({ ...form, phone_number_id: e.target.value })}
+                                placeholder="e.g. 105954558508523"
+                                className="mt-1 bg-white/[0.03] border-white/10 text-slate-100" />
+                        </div>
+                        <div>
+                            <Label className="text-xs text-slate-400">WhatsApp Business Account ID</Label>
+                            <Input data-testid="wa-input-waba-id" value={form.business_account_id}
+                                onChange={(e) => setForm({ ...form, business_account_id: e.target.value })}
+                                placeholder="e.g. 102290129340398"
+                                className="mt-1 bg-white/[0.03] border-white/10 text-slate-100" />
+                        </div>
+                        <div className="md:col-span-2">
+                            <Label className="text-xs text-slate-400">System-user access token</Label>
+                            <Input data-testid="wa-input-token" type="password" value={form.access_token}
+                                onChange={(e) => setForm({ ...form, access_token: e.target.value })}
+                                placeholder="EAA..."
+                                className="mt-1 bg-white/[0.03] border-white/10 text-slate-100 font-mono" />
+                        </div>
+                        <div>
+                            <Label className="text-xs text-slate-400">Display number (optional)</Label>
+                            <Input data-testid="wa-input-display-number" value={form.display_number}
+                                onChange={(e) => setForm({ ...form, display_number: e.target.value })}
+                                placeholder="+1 415 555 0110"
+                                className="mt-1 bg-white/[0.03] border-white/10 text-slate-100" />
+                        </div>
+                        <div>
+                            <Label className="text-xs text-slate-400">Webhook URL (paste this into Meta)</Label>
+                            <Input readOnly value={webhookUrl}
+                                data-testid="wa-webhook-url"
+                                className="mt-1 bg-white/[0.03] border-white/10 text-slate-300 font-mono text-xs" />
+                        </div>
+                    </div>
+                    {conn?.verify_token && (
+                        <div className="rounded-xl bg-white/[0.02] border border-white/10 p-3">
+                            <div className="text-[10px] mono uppercase tracking-widest text-slate-500 mb-1">Verify token (paste into Meta webhook config)</div>
+                            <code className="text-xs text-slate-300 mono break-all" data-testid="wa-verify-token">{conn.verify_token}</code>
+                        </div>
+                    )}
+                    <div className="flex justify-end gap-2">
+                        <Button variant="outline" onClick={() => setShowForm(false)}
+                            className="border-white/10 bg-white/5 hover:bg-white/10 text-slate-100 h-9">
+                            Cancel
+                        </Button>
+                        <Button onClick={save} disabled={busy === "save" || !form.phone_number_id || !form.access_token}
+                            data-testid="wa-save-btn"
+                            className="bg-emerald-500 hover:bg-emerald-400 text-white gap-1.5 h-9">
+                            {busy === "save" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+                            Save credentials
+                        </Button>
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+}
+
+function ClaimsEditor({ title, testid, items, onChange, color }) {    const [draft, setDraft] = useState("");
     const colors = {
         emerald: "bg-emerald-500/10 border-emerald-500/30 text-emerald-200",
         rose: "bg-rose-500/10 border-rose-500/30 text-rose-200",

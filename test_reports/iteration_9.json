@@ -1,0 +1,37 @@
+{
+  "summary": "Phase 5 re-verification after backend discovery rewrite (Nominatim + Wikipedia + Wikidata + handle probing, no more DDG). Backend pytest: 22/23 PASS. One real HONESTY CONTRACT violation found: for a nonsense query with 0 primary sources, discovery still returns a MEDIUM-confidence fabricated Instagram URL derived from the query slug (because IG 429s for every handle). Frontend regression PASS: Company Profile renders all 5 platforms with tri-state Discovered/Confirmed/Connected pills; Reports Daily/Weekly/Monthly + PDF/CSV/Regenerate load; Admin console shows Tenants/Users/Audit/AI Usage tabs with feature-flag toggles (reputation/comments/audit/reports/ai_manager/approvals/monitoring/integrations) and metadata-only banner; Home dashboard alerts feed with 'AI can fix' cards. Owner login + admin login both work with session_token. Live discovery of 'Starbucks Seattle' returned real HIGH-confidence Nominatim POIs and Wikipedia+Wikidata sources — no fabricated URLs on real queries.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "POST /api/discovery/search", "issue": "HONESTY CONTRACT violated for jibberish queries. Input {name:'zzzzzzznotarealbusiness9999', city:''} returns status='ok' with fields.instagram = {value:'https://www.instagram.com/zzzzzzznotarealbusiness9999', confidence:'MEDIUM', reason:'Handle strongly matches name; platform returned 429 so exact identity unverified'} even though sources_used=[] and candidates=[]. Root cause: discovery.py lines 307-314 accept IG handle-probe results in state='rate_limited' whenever _name_match_score(name, slug)>=0.8. For a query where the slug IS the name, that score is 1.0, so every nonsense name automatically yields a MEDIUM IG URL. Fix: only surface 429-based IG candidates when at least one primary source (nominatim/wikipedia/wikidata) corroborated the business; OR require have_socials from Wikidata as a prerequisite; OR return them only as LOW confidence with status='unverified' behind a flag; AND flip top-level status to 'not_found' whenever sources_used=[] and no HIGH/verified evidence exists.", "priority": "HIGH"}
+    ],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_phase5.py",
+    "/app/test_reports/pytest/phase5_results.xml"
+  ],
+  "action_items": [
+    "Fix discovery honesty violation: for jibberish/no-corroborating-sources queries, do NOT return speculative IG handle URLs. Gate 429-based IG probes behind cross-source corroboration (require nominatim OR wikipedia OR wikidata hit), and set top-level status='not_found' when sources_used=[] regardless of speculative probe results.",
+    "Consider setting fields.<name>.status='not_found' at aggregation time when the value came from an unverified 429 probe with no cross-source support (currently marked 'discovered')."
+  ],
+  "critical_code_review_comments": [
+    "discovery.py L307-314: rate_limited IG probes rely solely on name-similarity score which is trivially 1.0 for the slug=name case. This is the direct cause of the honesty violation.",
+    "discovery.py L344-347: 'any_field' check is passed by even a single MEDIUM speculative IG value, so status can never fall back to 'not_found' once IG probing runs. Aggregation should discount 429-only evidence from the not_found decision.",
+    "Nice: Nominatim + Wikipedia + Wikidata pipeline returns clean, honest HIGH-confidence data for real businesses (Starbucks Seattle verified live). Rewrite achieved the primary goal."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_phase5.py (updated schema of test_search_known_business to match new fields{} shape; strengthened jibberish test to explicitly assert honesty contract)"
+  ],
+  "success_rate": {"backend": "95.6% (22/23 pass, 1 real bug)", "frontend": "100% (company profile / reports / admin console / home alerts / login all render and function)"},
+  "test_credentials": "owner@brightsmile.demo / Demo!2026 (biz_967f542af60d); owner@bistro22.demo / Demo!2026; admin@locallift.demo / Admin!2026 — login response uses session_token key",
+  "seed_data_creation": "Bright Smile phone updated to 555-0100 via PUT /profile/field during test_update_profile_field.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Only one open bug remains: the discovery honesty contract for nonsense queries. Fix location: /app/backend/discovery.py lines ~307-314 (rate_limited IG probe surfacing) and lines ~344-347 (any_field not_found check). After fix, re-run: pytest backend/tests/test_phase5.py::TestDiscovery -v — the test_search_jibberish_returns_not_found case must pass. All other Phase 5 functionality (tri-state UI, fix-with-AI approvals, tenant isolation, regression on auth/reports/monitoring/admin) is verified working.",
+  "rca of the issue": "For a query like 'zzzzzzznotarealbusiness9999' with 0 corroborating sources, discovery.py speculatively probes Instagram at https://www.instagram.com/<slug>. Instagram returns HTTP 429 for essentially every handle from datacenter IPs. The code (L307-314) accepts these as MEDIUM-confidence 'discovered' fields whenever the slug matches the name — trivially true when the slug IS derived from the name. This yields a fabricated URL on ANY input string. Furthermore, the top-level status='not_found' check (L344-347) is passed by that single speculative field, so status stays 'ok'. Fix: require at least one primary source hit (nominatim/wikipedia/wikidata) OR at least one HIGH/verified field before allowing 429-only IG results to be returned, and exclude 429-only evidence from the any_field=true not_found check."
+}

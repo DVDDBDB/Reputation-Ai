@@ -57,6 +57,30 @@ class Business(MongoModel):
     name: str
     category: str
     created_at: datetime = Field(default_factory=utcnow)
+    # Phase 5 — company profile fields (all optional; per-field confidence
+    # tracked in discovery_confidence + discovery_reasons dicts)
+    website_url: Optional[str] = None
+    google_business_url: Optional[str] = None
+    google_place_id: Optional[str] = None
+    instagram_url: Optional[str] = None
+    instagram_username: Optional[str] = None
+    facebook_url: Optional[str] = None
+    linkedin_url: Optional[str] = None
+    phone: Optional[str] = None
+    address: Optional[str] = None
+    city: Optional[str] = None
+    state: Optional[str] = None
+    country: Optional[str] = None
+    business_category: Optional[str] = None
+    business_description: Optional[str] = None
+    logo_url: Optional[str] = None
+    discovery_confidence: dict = Field(default_factory=dict)
+    discovery_reasons: dict = Field(default_factory=dict)
+    confirmed_by_user: bool = False
+    confirmed_at: Optional[str] = None
+    confirmed_fields: list = Field(default_factory=list)
+    last_verified_at: dict = Field(default_factory=dict)
+    rejected_urls: list = Field(default_factory=list)
 
 
 class Location(MongoModel):
@@ -443,6 +467,91 @@ class Connection(MongoModel):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
+# --- Phase 6 — WhatsApp integration models -------------------------------
+
+class WhatsappConnection(MongoModel):
+    id: str = Field(default_factory=lambda: new_id("wac"))
+    tenant_id: str
+    business_id: str
+    phone_number_id: str = ""
+    business_account_id: str = ""
+    access_token_encrypted: str = ""
+    access_token_last4: str = ""
+    display_number: Optional[str] = None
+    verify_token: str = ""
+    webhook_url_hint: Optional[str] = None
+    status: str = "not_connected"  # not_connected | connected | error
+    mode: str = "simulation"  # simulation | live
+    verified_at: Optional[str] = None
+    verification_error: Optional[str] = None
+    meta_display_phone_number: Optional[str] = None
+    meta_quality_rating: Optional[str] = None
+    created_at: str = Field(default_factory=lambda: utcnow().isoformat())
+    updated_at: str = Field(default_factory=lambda: utcnow().isoformat())
+
+
+class WhatsappThread(MongoModel):
+    id: str = Field(default_factory=lambda: new_id("wat"))
+    tenant_id: str
+    business_id: str
+    customer_phone: str
+    customer_name: Optional[str] = None
+    status: str = "ai_handling"  # ai_handling | waiting_for_staff | human_handling | resolved
+    last_intent: Optional[str] = None
+    last_language: Optional[str] = "en"
+    last_message_at: str = Field(default_factory=lambda: utcnow().isoformat())
+    last_preview: str = ""
+    unread_count: int = 0
+    is_simulated: bool = True
+    assigned_to: Optional[str] = None
+    created_at: str = Field(default_factory=lambda: utcnow().isoformat())
+    updated_at: str = Field(default_factory=lambda: utcnow().isoformat())
+
+
+class WhatsappMessage(MongoModel):
+    id: str = Field(default_factory=lambda: new_id("wam"))
+    tenant_id: str
+    business_id: str
+    thread_id: str
+    direction: str  # in | out
+    author: str  # customer | ai | staff | system
+    author_name: Optional[str] = None
+    text: str
+    language: Optional[str] = None
+    intent: Optional[str] = None
+    sentiment: Optional[str] = None
+    urgency: Optional[str] = None
+    is_handover_request: bool = False
+    is_medical_advice: bool = False
+    autonomy_action: Optional[str] = None
+    approval_id: Optional[str] = None
+    delivered: bool = False
+    delivery_note: Optional[str] = None
+    is_simulated: bool = True
+    created_at: str = Field(default_factory=lambda: utcnow().isoformat())
+
+
+class WhatsappRule(MongoModel):
+    id: str = Field(default_factory=lambda: new_id("war"))
+    tenant_id: str
+    business_id: str
+    natural_language: str = ""
+    title: str = ""
+    trigger: dict = Field(default_factory=dict)
+    action: dict = Field(default_factory=dict)
+    confidence: float = 0.5
+    enabled: bool = True
+    created_at: str = Field(default_factory=lambda: utcnow().isoformat())
+
+
+class WhatsappAutonomy(MongoModel):
+    id: str = Field(default_factory=lambda: new_id("waa"))
+    tenant_id: str
+    business_id: str
+    rules: dict = Field(default_factory=dict)
+    updated_at: str = Field(default_factory=lambda: utcnow().isoformat())
+
+
 async def ensure_indexes() -> None:
     await db.users.create_index("email", unique=True)
     await db.users.create_index("id", unique=True)
@@ -472,3 +581,10 @@ async def ensure_indexes() -> None:
     await db.period_reports.create_index([("business_id", 1), ("period", 1), ("generated_at", -1)])
     await db.report_schedules.create_index([("business_id", 1), ("period", 1)], unique=True)
     await db.feature_flags.create_index("tenant_id", unique=True)
+    # Phase 6 — WhatsApp
+    await db.wa_connections.create_index([("tenant_id", 1), ("business_id", 1)], unique=True)
+    await db.wa_threads.create_index([("tenant_id", 1), ("business_id", 1), ("last_message_at", -1)])
+    await db.wa_threads.create_index([("business_id", 1), ("customer_phone", 1)])
+    await db.wa_messages.create_index([("thread_id", 1), ("created_at", 1)])
+    await db.wa_rules.create_index([("tenant_id", 1), ("business_id", 1), ("created_at", -1)])
+    await db.wa_autonomy.create_index([("tenant_id", 1), ("business_id", 1)], unique=True)

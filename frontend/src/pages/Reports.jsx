@@ -30,6 +30,7 @@ import {
     SelectValue,
 } from "@/components/ui/select";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import WhatsAppReportSection from "@/components/WhatsAppReportSection";
 import { toast } from "sonner";
 
 const SECTIONS = [
@@ -504,6 +505,8 @@ export default function Reports() {
                     </TabsContent>
                 ))}
             </Tabs>
+
+            <WhatsAppReportSection businessId={currentBusiness?.id} />
         </div>
     );
 }

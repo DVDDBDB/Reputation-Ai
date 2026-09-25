@@ -33,7 +33,7 @@ from audit import (
     run_audit as run_audit_service,
     generate_fix as generate_audit_fix,
 )
-from discovery import discover_business, _fetch_meta
+from discovery import _fetch_meta
 from auth import (
     COOKIE_NAME,
     clear_session_cookie,
@@ -101,6 +101,21 @@ from reporting import (
     SCHEDULE_DEMO_LABEL,
 )
 import admin as admin_svc
+from discovery import (
+    discover_business as v2_discover,
+    refine_field as v2_refine_field,
+    verify_url as v2_verify_url,
+)
+from profile import (
+    get_company_profile,
+    update_profile_field,
+    verify_field as verify_profile_field,
+    rediscover as rediscover_profile,
+    accept_rediscover_change,
+    profile_completeness,
+    TRISTATE_PLATFORMS,
+    PROFILE_FIELDS,
+)
 
 
 logger = logging.getLogger("locallift")
@@ -887,9 +902,35 @@ async def onboarding_discover(payload: OnboardDiscoverPayload,
                               user: dict = Depends(resolve_current_user)):
     if not payload.name.strip():
         raise HTTPException(HTTP_400_BAD_REQUEST, "Company name is required")
-    result = await discover_business(payload.name.strip())
+    # Phase 5: route to the real-search v2 pipeline. Return both new-format
+    # and a compat `matches` array so any older frontend keeps working.
+    result = await v2_discover(payload.name.strip(),
+                                getattr(payload, "city", None))
+    matches = []
+    for c in result.get("candidates", []):
+        matches.append({
+            "name": payload.name.strip(),
+            "website": c.get("website"),
+            "phone": c.get("phone"),
+            "address": c.get("address"),
+            "category": None,
+            "description": c.get("description"),
+            "hours": None,
+            "instagram": c.get("socials", {}).get("instagram"),
+            "facebook": c.get("socials", {}).get("facebook"),
+            "linkedin": c.get("socials", {}).get("linkedin"),
+            "logo_url": None,
+            "confidence": {"HIGH": 0.95, "MEDIUM": 0.7, "LOW": 0.4}.get(
+                c.get("confidence"), 0.5),
+            "hint": ", ".join(c.get("reasons", [])[:2]),
+            "provenance": {},
+            "website_meta": {},
+        })
+    result["matches"] = matches
     await audit(user["tenant_id"], "onboarding.discover", actor_kind="ai",
-                actor_user_id=user["id"], metadata={"query": payload.name})
+                actor_user_id=user["id"],
+                metadata={"query": payload.name[:60],
+                          "status": result.get("status")})
     return result
 
 
@@ -1088,8 +1129,8 @@ async def audit_fix_all(audit_id: str, payload: BulkFixPayload,
 # Business profile — public info (used by Audit + Settings)
 # ---------------------------------------------------------------------------
 
-@app.get("/api/businesses/{business_id}/profile")
-async def get_profile(business_id: str, user: dict = Depends(resolve_current_user)):
+@app.get("/api/businesses/{business_id}/profile-legacy")
+async def get_profile_legacy(business_id: str, user: dict = Depends(resolve_current_user)):
     await _get_business_or_403(user["tenant_id"], business_id)
     prof = await db.business_profiles.find_one({"business_id": business_id}, {"_id": 0})
     return {"profile": prof or {}}
@@ -1624,4 +1665,530 @@ async def admin_get_flag(tenant_id: str,
 async def admin_modules(user: dict = Depends(resolve_current_user)):
     admin_svc.require_super_admin(user)
     return {"modules": admin_svc.MODULES}
+
+
+# ===========================================================================
+# PHASE 5 — Real Discovery + Confirmation + Company Profile + Completeness
+# ===========================================================================
+
+class DiscoverPayload(BaseModel):
+    name: str
+    city: Optional[str] = None
+
+
+@app.post("/api/discovery/search")
+async def discovery_search(payload: DiscoverPayload,
+                            user: dict = Depends(resolve_current_user)):
+    """Real web-search-based discovery. Returns candidates + per-field data.
+
+    Nothing persisted — call /api/discovery/confirm to save.
+    """
+    result = await v2_discover(payload.name, payload.city)
+    await audit(user["tenant_id"], "discovery.search", actor_kind="ai",
+                actor_user_id=user["id"],
+                metadata={"name": payload.name[:60], "city": payload.city,
+                          "status": result.get("status"),
+                          "candidates": len(result.get("candidates", []))})
+    return result
+
+
+class RefinePayload(BaseModel):
+    name: str
+    city: Optional[str] = None
+    field: str
+    exclude_urls: list[str] = []
+    feedback: Optional[str] = None
+
+
+@app.post("/api/discovery/refine")
+async def discovery_refine(payload: RefinePayload,
+                           user: dict = Depends(resolve_current_user)):
+    return await v2_refine_field(payload.name, payload.city, payload.field,
+                                  payload.exclude_urls, payload.feedback)
+
+
+class VerifyUrlPayload(BaseModel):
+    url: str
+    field: str
+    name: str
+
+
+@app.post("/api/discovery/verify-url")
+async def discovery_verify(payload: VerifyUrlPayload,
+                           user: dict = Depends(resolve_current_user)):
+    return await v2_verify_url(payload.url, payload.field, payload.name)
+
+
+class ConfirmPayload(BaseModel):
+    name: str
+    city: Optional[str] = None
+    website_url: Optional[str] = None
+    google_business_url: Optional[str] = None
+    instagram_url: Optional[str] = None
+    facebook_url: Optional[str] = None
+    linkedin_url: Optional[str] = None
+    phone: Optional[str] = None
+    address: Optional[str] = None
+    business_category: Optional[str] = None
+    business_description: Optional[str] = None
+    logo_url: Optional[str] = None
+    discovery_confidence: dict = {}
+    discovery_reasons: dict = {}
+    confirmed_fields: list[str] = []
+    rejected_urls: list[str] = []
+
+
+@app.post("/api/discovery/confirm")
+async def discovery_confirm(payload: ConfirmPayload,
+                             user: dict = Depends(resolve_current_user)):
+    """Create a Business with confirmed profile data + trigger initial audit."""
+    from db import Business as BusinessModel, AIMemory
+    tid = user["tenant_id"]
+    now = utcnow()
+    biz = BusinessModel(
+        tenant_id=tid,
+        name=payload.name,
+        category=payload.business_category or "General",
+        website_url=payload.website_url,
+        google_business_url=payload.google_business_url,
+        instagram_url=payload.instagram_url,
+        facebook_url=payload.facebook_url,
+        linkedin_url=payload.linkedin_url,
+        phone=payload.phone,
+        address=payload.address,
+        city=payload.city,
+        business_category=payload.business_category,
+        business_description=payload.business_description,
+        logo_url=payload.logo_url,
+        discovery_confidence=payload.discovery_confidence,
+        discovery_reasons=payload.discovery_reasons,
+        confirmed_by_user=True,
+        confirmed_at=now.isoformat(),
+        confirmed_fields=payload.confirmed_fields or list(payload.discovery_confidence.keys()),
+        rejected_urls=payload.rejected_urls or [],
+    )
+    if payload.instagram_url:
+        biz.instagram_username = payload.instagram_url.rstrip("/").split("/")[-1]
+    await db.businesses.insert_one(biz.to_mongo())
+    # Seed a minimal AI memory shell for AI Manager
+    mem = AIMemory(
+        tenant_id=tid, business_id=biz.id,
+        brand_voice="friendly, warm, concise",
+        approved_claims=[], forbidden_phrases=[],
+        signature=f"— The {payload.name} team",
+    )
+    await db.ai_memories.insert_one(mem.to_mongo())
+    await audit(tid, "discovery.confirmed", actor_kind="user",
+                actor_user_id=user["id"], business_id=biz.id,
+                metadata={"name": payload.name[:60],
+                          "fields_confirmed": len(payload.confirmed_fields)})
+    return {"business": biz.to_mongo()}
+
+
+# ---- Company Profile page ------------------------------------------------
+
+@app.get("/api/businesses/{business_id}/profile")
+async def company_profile_get(business_id: str,
+                              user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    return await get_company_profile(user["tenant_id"], business_id)
+
+
+class UpdateFieldPayload(BaseModel):
+    field: str
+    value: Any
+
+
+@app.put("/api/businesses/{business_id}/profile/field")
+async def company_profile_update(business_id: str,
+                                  payload: UpdateFieldPayload,
+                                  user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    r = await update_profile_field(user["tenant_id"], business_id,
+                                    payload.field, payload.value, user["id"])
+    if r.get("error"):
+        raise HTTPException(HTTP_400_BAD_REQUEST, r["error"])
+    await audit(user["tenant_id"], "profile.field.updated",
+                actor_kind="user", actor_user_id=user["id"],
+                business_id=business_id,
+                metadata={"field": payload.field})
+    return r
+
+
+class VerifyPlatformPayload(BaseModel):
+    platform: str
+
+
+@app.post("/api/businesses/{business_id}/profile/verify")
+async def company_profile_verify(business_id: str,
+                                  payload: VerifyPlatformPayload,
+                                  user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    return await verify_profile_field(user["tenant_id"], business_id,
+                                       payload.platform)
+
+
+@app.post("/api/businesses/{business_id}/profile/rediscover")
+async def company_profile_rediscover(business_id: str,
+                                     user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    return await rediscover_profile(user["tenant_id"], business_id)
+
+
+class AcceptChangePayload(BaseModel):
+    field: str
+    value: Any
+
+
+@app.post("/api/businesses/{business_id}/profile/rediscover/accept")
+async def company_profile_accept(business_id: str,
+                                  payload: AcceptChangePayload,
+                                  user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    return await accept_rediscover_change(user["tenant_id"], business_id,
+                                           payload.field, payload.value)
+
+
+@app.get("/api/businesses/{business_id}/profile/completeness")
+async def profile_completeness_get(business_id: str,
+                                    user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    return await profile_completeness(user["tenant_id"], business_id)
+
+
+class FixWithAIPayload(BaseModel):
+    platform: str
+    item: str
+    fix_kind: str
+    context: dict = {}
+
+
+@app.post("/api/businesses/{business_id}/profile/fix-with-ai")
+async def profile_fix_with_ai(business_id: str, payload: FixWithAIPayload,
+                              user: dict = Depends(resolve_current_user)):
+    """Draft an AI-generated fix for a completeness item; route via Approval."""
+    from db import Approval as ApprovalModel
+    biz = await _get_business_or_403(user["tenant_id"], business_id)
+    now = utcnow()
+    ai_summary = {
+        "seo_description": (
+            f"Draft a 150-160 character SEO meta description for {biz['name']} "
+            f"emphasising local relevance, category, and a warm call-to-action."),
+        "write_description": (
+            f"Draft a 200-word business description for {biz['name']} covering "
+            "what you offer, who it's for, and one unique differentiator."),
+        "add_hours": (
+            "Draft standard opening hours copy for the business (Mon-Fri, "
+            "Sat, Sun) with placeholders for user to fill in."),
+        "add_secondary_category": (
+            f"Propose 2-3 secondary GBP categories for {biz['name']} "
+            f"({biz.get('category')}), each with a one-line rationale."),
+        "request_photos": (
+            "Draft an internal note describing the 10 photo shots to prioritise "
+            "for GBP (exterior, interior x2, team, product/service x3, "
+            "customer moment, before/after, hero)."),
+        "write_bio": (
+            f"Draft a 150-character Instagram bio for {biz['name']} with a "
+            "clear value prop + one emoji + link-in-bio anchor."),
+    }.get(payload.fix_kind, f"Draft an improvement for: {payload.item}")
+    ap = ApprovalModel(
+        tenant_id=user["tenant_id"], business_id=business_id,
+        type="profile_fix",
+        subject_id=f"{payload.platform}:{payload.fix_kind}",
+        subject_summary=f"{payload.platform.title()} · {payload.item}",
+        proposed_payload={"platform": payload.platform, "item": payload.item,
+                           "fix_kind": payload.fix_kind,
+                           "context": payload.context,
+                           "ai_prompt": ai_summary},
+        reason=f"AI-drafted profile improvement requires human review",
+        status="pending",
+    )
+    await db.approvals.insert_one(ap.to_mongo())
+    await audit(user["tenant_id"], "profile.fix_with_ai", actor_kind="ai",
+                actor_user_id=user["id"], business_id=business_id,
+                metadata={"platform": payload.platform, "item": payload.item,
+                          "fix_kind": payload.fix_kind, "approval_id": ap.id})
+    return {"approval": ap.to_mongo()}
+
+
+# ===========================================================================
+# PHASE 6 — WhatsApp Business + AI Inbox
+# ===========================================================================
+import whatsapp as wa
+from fastapi import Request
+
+
+class WaCredentialsPayload(BaseModel):
+    phone_number_id: str
+    business_account_id: str
+    access_token: str
+    display_number: Optional[str] = None
+    webhook_url_hint: Optional[str] = None
+
+
+@app.get("/api/businesses/{business_id}/whatsapp/connection")
+async def wa_connection_get(business_id: str,
+                            user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    conn = await wa.get_connection_public(user["tenant_id"], business_id)
+    return {"connection": conn}
+
+
+@app.put("/api/businesses/{business_id}/whatsapp/connection")
+async def wa_connection_save(business_id: str, payload: WaCredentialsPayload,
+                             user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    if not payload.phone_number_id.strip() or not payload.access_token.strip():
+        raise HTTPException(HTTP_400_BAD_REQUEST,
+                             "phone_number_id and access_token are required")
+    conn = await wa.save_credentials(
+        user["tenant_id"], business_id,
+        payload.phone_number_id.strip(),
+        payload.business_account_id.strip(),
+        payload.access_token.strip(),
+        (payload.display_number or "").strip() or None,
+        webhook_url_hint=(payload.webhook_url_hint or "").strip() or None,
+    )
+    await audit(user["tenant_id"], "whatsapp.credentials_saved",
+                actor_kind="user", actor_user_id=user["id"],
+                business_id=business_id,
+                metadata={"phone_number_id": payload.phone_number_id[:6] + "***"})
+    return {"connection": conn}
+
+
+@app.post("/api/businesses/{business_id}/whatsapp/verify")
+async def wa_verify(business_id: str,
+                    user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    result = await wa.verify_connection(user["tenant_id"], business_id)
+    await audit(user["tenant_id"], "whatsapp.verify_attempted",
+                actor_kind="user", actor_user_id=user["id"],
+                business_id=business_id,
+                metadata={"ok": result.get("ok"),
+                          "http_status": result.get("http_status")})
+    conn = await wa.get_connection_public(user["tenant_id"], business_id)
+    return {"result": result, "connection": conn}
+
+
+@app.post("/api/businesses/{business_id}/whatsapp/disconnect")
+async def wa_disconnect(business_id: str,
+                        user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    conn = await wa.disconnect(user["tenant_id"], business_id)
+    await audit(user["tenant_id"], "whatsapp.disconnected",
+                actor_kind="user", actor_user_id=user["id"],
+                business_id=business_id)
+    return {"connection": conn}
+
+
+# ---- Webhook (Meta Cloud API standard) -------------------------------------
+
+@app.get("/api/webhooks/whatsapp/{business_id}")
+async def wa_webhook_verify(business_id: str, request: Request):
+    params = dict(request.query_params)
+    mode = params.get("hub.mode", "")
+    token = params.get("hub.verify_token", "")
+    challenge = params.get("hub.challenge", "")
+    challenge_response = await wa.verify_webhook_challenge(
+        business_id, mode, token, challenge)
+    if challenge_response is None:
+        raise HTTPException(HTTP_403_FORBIDDEN, "verify_token mismatch")
+    # Return the challenge as plain text — Meta requirement
+    return Response(content=challenge_response, media_type="text/plain")
+
+
+@app.post("/api/webhooks/whatsapp/{business_id}")
+async def wa_webhook_event(business_id: str, request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    r = await wa.handle_webhook_event(business_id, body)
+    return r
+
+
+# ---- Threads + messages ----------------------------------------------------
+
+@app.get("/api/businesses/{business_id}/whatsapp/threads")
+async def wa_threads_list(business_id: str, status: Optional[str] = None,
+                          user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    threads = await wa.list_threads(user["tenant_id"], business_id, status=status)
+    return {"threads": threads}
+
+
+@app.get("/api/businesses/{business_id}/whatsapp/threads/{thread_id}")
+async def wa_thread_get(business_id: str, thread_id: str,
+                        user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    thread = await wa.get_thread(user["tenant_id"], business_id, thread_id)
+    if not thread:
+        raise HTTPException(HTTP_404_NOT_FOUND, "Thread not found")
+    return {"thread": thread}
+
+
+class WaSimulatePayload(BaseModel):
+    customer_phone: str
+    customer_name: Optional[str] = None
+    text: str
+
+
+@app.post("/api/businesses/{business_id}/whatsapp/simulate-incoming")
+async def wa_simulate_incoming(business_id: str, payload: WaSimulatePayload,
+                                user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    result = await wa.process_incoming_message(
+        user["tenant_id"], business_id,
+        payload.customer_phone.strip(), payload.text.strip(),
+        customer_name=(payload.customer_name or "").strip() or None,
+        is_simulated=True,
+    )
+    return result
+
+
+class WaStaffReplyPayload(BaseModel):
+    text: str
+
+
+@app.post("/api/whatsapp/threads/{thread_id}/reply")
+async def wa_staff_reply(thread_id: str, payload: WaStaffReplyPayload,
+                          user: dict = Depends(resolve_current_user)):
+    thread = await db.wa_threads.find_one(
+        {"tenant_id": user["tenant_id"], "id": thread_id}, {"_id": 0})
+    if not thread:
+        raise HTTPException(HTTP_404_NOT_FOUND, "Thread not found")
+    result = await wa.staff_reply(
+        user["tenant_id"], thread["business_id"], thread_id,
+        payload.text.strip(), user["id"], user.get("name", "Staff"),
+    )
+    await audit(user["tenant_id"], "whatsapp.staff_reply",
+                actor_kind="user", actor_user_id=user["id"],
+                business_id=thread["business_id"],
+                metadata={"thread_id": thread_id})
+    return result
+
+
+@app.post("/api/whatsapp/threads/{thread_id}/return-to-ai")
+async def wa_return_to_ai_ep(thread_id: str,
+                              user: dict = Depends(resolve_current_user)):
+    thread = await db.wa_threads.find_one(
+        {"tenant_id": user["tenant_id"], "id": thread_id}, {"_id": 0})
+    if not thread:
+        raise HTTPException(HTTP_404_NOT_FOUND, "Thread not found")
+    r = await wa.return_to_ai(user["tenant_id"], thread["business_id"],
+                               thread_id, user["id"])
+    return r
+
+
+@app.post("/api/whatsapp/threads/{thread_id}/resolve")
+async def wa_resolve_ep(thread_id: str,
+                         user: dict = Depends(resolve_current_user)):
+    thread = await db.wa_threads.find_one(
+        {"tenant_id": user["tenant_id"], "id": thread_id}, {"_id": 0})
+    if not thread:
+        raise HTTPException(HTTP_404_NOT_FOUND, "Thread not found")
+    return await wa.resolve_thread(user["tenant_id"],
+                                    thread["business_id"], thread_id)
+
+
+# ---- Autonomy per intent ---------------------------------------------------
+
+@app.get("/api/businesses/{business_id}/whatsapp/autonomy")
+async def wa_autonomy_get(business_id: str,
+                          user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    aut = await wa.get_autonomy(user["tenant_id"], business_id)
+    return {"autonomy": aut}
+
+
+class WaAutonomyPatch(BaseModel):
+    rules: Optional[dict] = None
+    # Also accept flat updates
+    class Config:
+        extra = "allow"
+
+
+@app.put("/api/businesses/{business_id}/whatsapp/autonomy")
+async def wa_autonomy_update(business_id: str, payload: dict,
+                              user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    updates = payload.get("rules") if isinstance(payload.get("rules"), dict) else payload
+    aut = await wa.update_autonomy(user["tenant_id"], business_id, updates or {})
+    return {"autonomy": aut}
+
+
+# ---- NL Rules --------------------------------------------------------------
+
+@app.get("/api/businesses/{business_id}/whatsapp/rules")
+async def wa_rules_list(business_id: str,
+                        user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    return {"rules": await wa.list_rules(user["tenant_id"], business_id)}
+
+
+class WaRuleParsePayload(BaseModel):
+    natural_language: str
+
+
+@app.post("/api/businesses/{business_id}/whatsapp/rules/parse")
+async def wa_rule_parse(business_id: str, payload: WaRuleParsePayload,
+                        user: dict = Depends(resolve_current_user)):
+    biz = await _get_business_or_403(user["tenant_id"], business_id)
+    parsed = await wa.parse_rule_nl(payload.natural_language.strip(), biz)
+    return {"parsed": parsed}
+
+
+class WaRuleSavePayload(BaseModel):
+    parsed: dict
+    enabled: bool = True
+
+
+@app.post("/api/businesses/{business_id}/whatsapp/rules")
+async def wa_rule_save(business_id: str, payload: WaRuleSavePayload,
+                        user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    r = await wa.save_rule(user["tenant_id"], business_id, payload.parsed,
+                            enabled=payload.enabled)
+    await audit(user["tenant_id"], "whatsapp.rule_saved", actor_kind="user",
+                actor_user_id=user["id"], business_id=business_id,
+                metadata={"rule_id": r["id"], "title": r.get("title")})
+    return {"rule": r}
+
+
+class WaRuleTogglePayload(BaseModel):
+    enabled: bool
+
+
+@app.patch("/api/whatsapp/rules/{rule_id}")
+async def wa_rule_toggle(rule_id: str, payload: WaRuleTogglePayload,
+                          user: dict = Depends(resolve_current_user)):
+    r = await db.wa_rules.find_one(
+        {"tenant_id": user["tenant_id"], "id": rule_id}, {"_id": 0})
+    if not r:
+        raise HTTPException(HTTP_404_NOT_FOUND, "Rule not found")
+    await db.wa_rules.update_one({"id": rule_id},
+                                  {"$set": {"enabled": payload.enabled}})
+    return {"ok": True}
+
+
+@app.delete("/api/whatsapp/rules/{rule_id}")
+async def wa_rule_delete(rule_id: str,
+                          user: dict = Depends(resolve_current_user)):
+    r = await db.wa_rules.find_one(
+        {"tenant_id": user["tenant_id"], "id": rule_id}, {"_id": 0})
+    if not r:
+        raise HTTPException(HTTP_404_NOT_FOUND, "Rule not found")
+    await db.wa_rules.delete_one({"id": rule_id})
+    return {"ok": True}
+
+
+# ---- Reporting -------------------------------------------------------------
+
+@app.get("/api/businesses/{business_id}/whatsapp/report")
+async def wa_report(business_id: str, days: int = 30,
+                     user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    r = await wa.whatsapp_report(user["tenant_id"], business_id,
+                                   days=max(1, min(days, 90)))
+    return {"report": r}
 

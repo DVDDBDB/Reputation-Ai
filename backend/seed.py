@@ -345,6 +345,14 @@ async def seed_all() -> dict:
     from comments import seed_ig_comments, DENTAL_COMMENTS, RESTAURANT_COMMENTS
     await seed_ig_comments(dental["tenant_id"], dental["business_id"], DENTAL_COMMENTS)
     await seed_ig_comments(bistro["tenant_id"], bistro["business_id"], RESTAURANT_COMMENTS)
+    # Seed WhatsApp demo threads per tenant (Phase 6)
+    try:
+        from whatsapp import seed_whatsapp_threads, DENTAL_SEED, BISTRO_SEED
+        await seed_whatsapp_threads(dental["tenant_id"], dental["business_id"], DENTAL_SEED)
+        await seed_whatsapp_threads(bistro["tenant_id"], bistro["business_id"], BISTRO_SEED)
+    except Exception as e:
+        import logging
+        logging.getLogger("locallift.seed").warning("wa seed failed: %s", e)
     # Seed super admin
     admin = await _seed_super_admin()
     return {"dental": dental, "bistro": bistro, "super_admin": admin}

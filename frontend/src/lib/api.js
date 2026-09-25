@@ -135,6 +135,30 @@ export const api = {
         client.put(`/admin/tenants/${tenantId}/flags`, { module, enabled }).then((r) => r.data),
     adminModules: () => client.get("/admin/modules").then((r) => r.data),
 
+    // Phase 5 — Real Discovery + Company Profile
+    discoverySearch: (name, city) =>
+        client.post("/discovery/search", { name, city }).then((r) => r.data),
+    discoveryRefine: (payload) =>
+        client.post("/discovery/refine", payload).then((r) => r.data),
+    discoveryVerifyUrl: (url, field, name) =>
+        client.post("/discovery/verify-url", { url, field, name }).then((r) => r.data),
+    discoveryConfirm: (payload) =>
+        client.post("/discovery/confirm", payload).then((r) => r.data),
+    companyProfile: (id) =>
+        client.get(`/businesses/${id}/profile`).then((r) => r.data),
+    updateProfileField: (id, field, value) =>
+        client.put(`/businesses/${id}/profile/field`, { field, value }).then((r) => r.data),
+    verifyProfileField: (id, platform) =>
+        client.post(`/businesses/${id}/profile/verify`, { platform }).then((r) => r.data),
+    profileRediscover: (id) =>
+        client.post(`/businesses/${id}/profile/rediscover`).then((r) => r.data),
+    acceptRediscoverChange: (id, field, value) =>
+        client.post(`/businesses/${id}/profile/rediscover/accept`, { field, value }).then((r) => r.data),
+    profileCompleteness: (id) =>
+        client.get(`/businesses/${id}/profile/completeness`).then((r) => r.data),
+    profileFixWithAI: (id, platform, item, fix_kind, context = {}) =>
+        client.post(`/businesses/${id}/profile/fix-with-ai`, { platform, item, fix_kind, context }).then((r) => r.data),
+
     onboardingDiscover: (name) =>
         client.post("/onboarding/discover", { name }).then((r) => r.data),
     onboardingConfirm: (payload) =>
@@ -177,6 +201,46 @@ export const api = {
         client.post(`/businesses/${id}/integrations/${provider}/disconnect`).then((r) => r.data),
     syncIntegration: (id, provider) =>
         client.post(`/businesses/${id}/integrations/${provider}/sync`).then((r) => r.data),
+
+    // Phase 6 — WhatsApp
+    waConnection: (id) =>
+        client.get(`/businesses/${id}/whatsapp/connection`).then((r) => r.data),
+    waSaveConnection: (id, payload) =>
+        client.put(`/businesses/${id}/whatsapp/connection`, payload).then((r) => r.data),
+    waVerify: (id) =>
+        client.post(`/businesses/${id}/whatsapp/verify`).then((r) => r.data),
+    waDisconnect: (id) =>
+        client.post(`/businesses/${id}/whatsapp/disconnect`).then((r) => r.data),
+    waThreads: (id, status) =>
+        client.get(`/businesses/${id}/whatsapp/threads`, {
+            params: status ? { status } : {},
+        }).then((r) => r.data),
+    waThread: (id, tid) =>
+        client.get(`/businesses/${id}/whatsapp/threads/${tid}`).then((r) => r.data),
+    waSimulateIncoming: (id, payload) =>
+        client.post(`/businesses/${id}/whatsapp/simulate-incoming`, payload).then((r) => r.data),
+    waStaffReply: (tid, text) =>
+        client.post(`/whatsapp/threads/${tid}/reply`, { text }).then((r) => r.data),
+    waReturnToAi: (tid) =>
+        client.post(`/whatsapp/threads/${tid}/return-to-ai`).then((r) => r.data),
+    waResolveThread: (tid) =>
+        client.post(`/whatsapp/threads/${tid}/resolve`).then((r) => r.data),
+    waGetAutonomy: (id) =>
+        client.get(`/businesses/${id}/whatsapp/autonomy`).then((r) => r.data),
+    waUpdateAutonomy: (id, rules) =>
+        client.put(`/businesses/${id}/whatsapp/autonomy`, rules).then((r) => r.data),
+    waListRules: (id) =>
+        client.get(`/businesses/${id}/whatsapp/rules`).then((r) => r.data),
+    waParseRule: (id, natural_language) =>
+        client.post(`/businesses/${id}/whatsapp/rules/parse`, { natural_language }).then((r) => r.data),
+    waSaveRule: (id, parsed, enabled = true) =>
+        client.post(`/businesses/${id}/whatsapp/rules`, { parsed, enabled }).then((r) => r.data),
+    waToggleRule: (rid, enabled) =>
+        client.patch(`/whatsapp/rules/${rid}`, { enabled }).then((r) => r.data),
+    waDeleteRule: (rid) =>
+        client.delete(`/whatsapp/rules/${rid}`).then((r) => r.data),
+    waReport: (id, days = 30) =>
+        client.get(`/businesses/${id}/whatsapp/report`, { params: { days } }).then((r) => r.data),
 };
 
 export default api;

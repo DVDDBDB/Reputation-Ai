@@ -1,0 +1,18 @@
+{
+  "summary": "Phase 6 (WhatsApp + AI Inbox) full E2E backend + frontend testing. Backend: 26/26 pytest tests PASSED (test_phase6.py) covering credential save/mask, real Meta Graph API verify with dummy creds (returns error/simulation, honest verification_error), webhook GET challenge + wrong-token 403, all seeded threads for Bright Smile (Alex/Priya/Marcus/Elena/Jamal/Sofia/Ben/David), context memory (Alex 'And Sunday?' -> intent=faq_hours with AI reply mentioning Sunday), healthcare escalation for Ben O'Connor (waiting_for_staff + no diagnosis + escalation language), simulate-incoming location autopilot + handover escalate, NL rule parse -> save -> list -> toggle -> delete, tenant isolation (Bistro cannot read Bright Smile threads = 404), approvals include whatsapp_reply, WhatsApp report shape, autonomy GET/PUT, staff reply/return-to-ai, /api/openapi.json contains whatsapp routes, and Phase 1-5 regression endpoints all 200. Frontend: /inbox renders with sidebar Inbox nav, simulation banner (2 instances), 6 seeded threads visible (Alex, Priya, Marcus, Ben, Sofia, Jamal), Alex thread shows Sunday reference (count=3), Response modes tab shows 11 intents each with SUGGEST/APPROVAL/AUTOPILOT/ESCALATE buttons, Simulate incoming returns sim-result JSON with reply, Automations parses to {kind:intent,value:faq_location} + {kind:autopilot_reply}, Settings→Integrations WhatsApp Business API card shows honesty label + wa-token-masked '••••••••2345', Reports page has whatsapp-report-section.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": ["/app/backend/tests/test_phase6.py", "/app/test_reports/pytest/phase6_iter11.xml"],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "server.py is 2195 lines — recommend splitting Phase 6 whatsapp endpoints into a dedicated router module for maintainability.",
+    "Review request mentions POST /whatsapp/connection but implementation uses PUT. Not a bug (functional), just a spec/impl mismatch — main agent may want to align docs."
+  ],
+  "updated_files": ["/app/backend/tests/test_phase6.py"],
+  "success_rate": {"backend": "100% (26/26)", "frontend": "100% (all UI surfaces verified)"},
+  "test_credentials": "owner@brightsmile.demo/Demo!2026, owner@bistro22.demo/Demo!2026, admin@locallift.demo/Admin!2026",
+  "seed_data_creation": "Test simulate-incoming created 3 transient TEST threads (+14155559911/22/33). Rule parse test created + deleted one rule. All cleaned or benign.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Phase 6 is stable. New /app/backend/tests/test_phase6.py has 26 tests as regression baseline. Meta Graph API returns 400 OAuthException with dummy creds (correct honest behavior). Frontend Inbox lives at /inbox with 4 tabs: Conversations, Simulate incoming, Automations, Response modes. WhatsApp card in Settings→Integrations is rendered separately by WhatsAppCard (below the generic connector list)."
+}
