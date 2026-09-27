@@ -23,13 +23,39 @@
 ### WhatsApp Reporting
 - `GET /whatsapp/report?days=30` returns total conversations, AI vs human handled, unanswered, avg response time, top intents, complaints, appointments, leads, AI resolution rate + AI narrative ("what customers asked most", "needed staff intervention", "FAQs to add"). Rendered in Reports page under existing Daily/Weekly/Monthly tabs.
 
-## Prioritized Backlog (post Phase 6)
-**P1**: split `server.py` (~2195 lines) into APIRouter modules by phase.
-**P1**: change WhatsApp save endpoint to POST (currently PUT — functional, spec mismatch only).
-**P1**: real GBP OAuth + IG Graph API to promote Confirmed → Connected.
-**P1**: wire live email/SMS delivery for report scheduling.
-**P2**: expose per-source evidence list per field in UI.
-**P2**: bulk rediscover across all owned businesses (nightly cron + delta highlights).
+## 2026-09-27 · Phase 8 Bug-fix Pass (2 defects → fixed)
+- **BUG 1 rubric aggregation**: `_check()` was earning full weight for any falsy-but-not-`False` input (empty strings, empty lists like `"" and phone_pages >= 1`), so categories with failed checks still scored 100. Fixed with strict `bool()` coercion in `visibility.analyse_aeo._check`, `visibility.analyse_geo._check`, and `seo_engine._rubric_check`. Verified: `geo_business_consistency=0` (3 fails), `geo_external_citations=0` (3 fails), `aeo_entity_clarity=30` (2 fails weight 70/100) — scores now truthfully reflect check outcomes.
+- **BUG 2 Gemini probe unavailable**: `gemini-3-flash` model id was invalid on the emergent proxy. Switched to `gemini-2.5-flash` (verified working: 591-char real response). `ai_visibility_score_from_probes()` and the scoring-checks block now exclude probes with an `error` field from the denominator so an engine outage does not count as "not mentioned"; excluded probes render an honest "engine unavailable" check row with weight 0.
+- Testing: fresh sweetgreen scan end-to-end + Phase 1-7 regression all HTTP 200 + isolation HTTP 404.
+
+## 2026-09-27 · Phase 8 — AEO / GEO / AI Visibility / Competitors
+
+- **AEO**: `analyse_aeo()` deterministic rubrics for 6 categories (Answer Readiness / Entity Clarity / Structured Data / Authority / Question Coverage / Citation Readiness) fed by real crawl data (FAQ presence, question-format headings, NAP consistency, JSON-LD types).
+- **AI Question Discovery**: LLM generates 12 realistic customer questions grounded in business category+services+city; `assess_question_coverage()` deterministically matches question keywords vs crawled titles/H1/H2/H3 → Strong / Partial / Missing + evidence URL + match_ratio; `/aeo/generate-answer` drafts answers → `aeo_fix` Approval.
+- **GEO / AI Readiness**: `collect_external_signals()` reuses Phase 5 Nominatim/Wikipedia/Wikidata as real external-citation evidence; `analyse_geo()` computes 6 rubrics (Entity Strength / Authority / Topical Coverage / External Citations / Business Consistency / AI Answer Readiness).
+- **AI Visibility Probes**: `run_visibility_probes()` fires real Emergent LLM calls to GPT (OpenAI) + Gemini 3 Flash for top questions; records business_mentioned + competitors_mentioned + response_text. `POST /visibility/test` + `GET /visibility/history`. Disclaimer "AI VISIBILITY TEST — directional snapshot, not a permanent ranking." stamped on every response.
+- **Competitor analysis**: `/competitors` CRUD + `/suggest` (AI) + `/analyse` (real fetch each competitor site + Wiki/OSM lookups → side-by-side table + AI narrative labelled AI_ANALYSIS).
+- **Digital Visibility composite**: `compute_digital_visibility()` documented weighted composite (weights: technical_seo=10, on_page=10, content=10, local=10, aeo_overall=15, geo_overall=15, ai_visibility=12, others=5–8).
+- **Scan pipeline**: extended to 11 stages (Discovering → Crawling → Technical → PageSpeed → Content → Structured data → **AEO** → **GEO** → **Competitors** → **AI Visibility** → Recommendations).
+
+- Testing: iteration_14 → 30/30 Phase 8 backend + Phase 1-7 regression + sweetgreen phantom-free. iteration_15 → 100% frontend E2E (all 22 score cards, Questions/Visibility/Competitors panels working, AEO answer dialog, competitor suggest + analyse verified).
+
+## Prioritized Backlog (post Phase 8)
+**P1**: Register `GOOGLE_OAUTH_CLIENT_ID` + `GOOGLE_OAUTH_CLIENT_SECRET` + Google API key for PSI.
+**P1**: Real CMS write-back (WordPress / Webflow / Shopify) for seo_fix + aeo_fix Approvals.
+**P1**: Real Meta Onboarding wizard for WhatsApp.
+**P2**: Split `server.py` (~2540 lines) + `seo_engine.py` (~1300 lines) + `visibility.py` (~875 lines) into APIRouter modules.
+**P2**: Add explicit `seo-rubric-dialog` data-testid on score dialogs for tighter test contracts.
+**P2**: CI smoke test (yarn build + basic /seo mount) to catch missing-component errors.
+**P1**: add `GOOGLE_OAUTH_CLIENT_ID` + `GOOGLE_OAUTH_CLIENT_SECRET` to unlock live GSC + GA4 data.
+**P1**: add a Google API key for PSI so PageSpeed panel works reliably from datacenter IPs.
+**P1**: Phase 8 — AI Visibility (AEO / GEO / AI-search) scoring on top of the existing scan pipeline.
+**P1**: real CMS write-back (WordPress / Webflow / Shopify) so approved SEO fixes auto-apply.
+**P1**: real Meta Onboarding wizard for WhatsApp.
+**P2**: split `server.py` (~2377 lines) + `seo_engine.py` (~1218 lines) into APIRouter modules.
+**P2**: WhatsApp Voice-note support (Whisper transcription).
+**P2**: business-hours auto-rules for WhatsApp.
+**P2**: expose per-source evidence list per field in Company Profile UI.
 
 ## Problem Statement
 Real, honest, multi-source business discovery. Never invent URLs. Confidence per field with reasons. Handle rate-limits honestly (429 ≠ HIGH-confidence). Cache results.

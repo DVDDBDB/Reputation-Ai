@@ -588,3 +588,12 @@ async def ensure_indexes() -> None:
     await db.wa_messages.create_index([("thread_id", 1), ("created_at", 1)])
     await db.wa_rules.create_index([("tenant_id", 1), ("business_id", 1), ("created_at", -1)])
     await db.wa_autonomy.create_index([("tenant_id", 1), ("business_id", 1)], unique=True)
+    # Phase 7 — SEO scans + Google connections
+    await db.seo_scans.create_index([("tenant_id", 1), ("business_id", 1), ("started_at", -1)])
+    await db.seo_scans.create_index("id", unique=True)
+    await db.google_connections.create_index(
+        [("tenant_id", 1), ("business_id", 1), ("provider", 1)], unique=True)
+    # Phase 8 — competitors + AI visibility tests
+    await db.competitors.create_index([("tenant_id", 1), ("business_id", 1), ("created_at", -1)])
+    await db.competitors.create_index("id", unique=True)
+    await db.visibility_tests.create_index([("tenant_id", 1), ("business_id", 1), ("created_at", -1)])

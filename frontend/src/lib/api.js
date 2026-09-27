@@ -241,6 +241,50 @@ export const api = {
         client.delete(`/whatsapp/rules/${rid}`).then((r) => r.data),
     waReport: (id, days = 30) =>
         client.get(`/businesses/${id}/whatsapp/report`, { params: { days } }).then((r) => r.data),
+
+    // Phase 7 — SEO Engine
+    seoStartScan: (id, payload) =>
+        client.post(`/businesses/${id}/seo/scan`, payload).then((r) => r.data),
+    seoGetScan: (id, sid, include_pages = true) =>
+        client.get(`/businesses/${id}/seo/scans/${sid}`, {
+            params: { include_pages },
+        }).then((r) => r.data),
+    seoLatest: (id) =>
+        client.get(`/businesses/${id}/seo/latest`).then((r) => r.data),
+    seoScans: (id) =>
+        client.get(`/businesses/${id}/seo/scans`).then((r) => r.data),
+    seoFixWithAI: (id, payload) =>
+        client.post(`/businesses/${id}/seo/fix-with-ai`, payload).then((r) => r.data),
+    googleStatus: (id) =>
+        client.get(`/businesses/${id}/google/status`).then((r) => r.data),
+    googleOauthUrl: (id, provider, redirect_uri) =>
+        client.get(`/businesses/${id}/google/oauth-url`, {
+            params: { provider, redirect_uri },
+        }).then((r) => r.data),
+    googleExchangeCode: (id, payload) =>
+        client.post(`/businesses/${id}/google/exchange-code`, payload).then((r) => r.data),
+    googleVerify: (id, provider) =>
+        client.post(`/businesses/${id}/google/${provider}/verify`).then((r) => r.data),
+    googleDisconnect: (id, provider) =>
+        client.post(`/businesses/${id}/google/${provider}/disconnect`).then((r) => r.data),
+
+    // Phase 8 — AEO / GEO / AI Visibility / Competitors
+    competitorsList: (id) =>
+        client.get(`/businesses/${id}/competitors`).then((r) => r.data),
+    competitorsAdd: (id, payload) =>
+        client.post(`/businesses/${id}/competitors`, payload).then((r) => r.data),
+    competitorsDelete: (id, cid) =>
+        client.delete(`/businesses/${id}/competitors/${cid}`).then((r) => r.data),
+    competitorsSuggest: (id) =>
+        client.post(`/businesses/${id}/competitors/suggest`).then((r) => r.data),
+    competitorsAnalyse: (id) =>
+        client.post(`/businesses/${id}/competitors/analyse`).then((r) => r.data),
+    visibilityTest: (id, payload) =>
+        client.post(`/businesses/${id}/visibility/test`, payload).then((r) => r.data),
+    visibilityHistory: (id) =>
+        client.get(`/businesses/${id}/visibility/history`).then((r) => r.data),
+    aeoGenerateAnswer: (id, payload) =>
+        client.post(`/businesses/${id}/aeo/generate-answer`, payload).then((r) => r.data),
 };
 
 export default api;

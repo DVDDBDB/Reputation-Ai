@@ -1,0 +1,33 @@
+{
+  "summary": "Phase 7 bug-fix re-verification. Ran new /app/backend/tests/test_phase7_bugfixes.py (11 tests, all PASS) + regression /app/backend/tests/test_phase7.py (27/27 PASS) + Playwright UI verification against live preview URL. All 5 defects fixed: BUG1 JSON-LD — homepage of https://www.sweetgreen.com now has has_schema=true and structured_data_types contains 'Organization' (independent curl confirms @type/Organization in HTML). BUG2 sitemap — sitemap_urls populated (>0 entries; sweetgreen sitemap has 49 <loc> tags split across newlines, regex fallback parses them), and no phantom 'sitemap.xml missing' issue fires. BUG3 per-page — homepage.https=true, has_viewport=true; challenge/interstitial pages carry blocked_reason string and reachable=false. BUG4 keywords — scores.keyword_opportunities present with {score,checks}; scan.keywords contains live_terms and suggested_terms lists (suggested_terms items carry source=AI_ANALYSIS); issues array includes category='keywords' entries (or all covered → skipped). BUG5a — priority cards render data-testid=priority-viewpages-<id> button that toggles priority-pagelist-<id> UL (verified in Playwright). BUG5b — clicking seo-score-<name> card opens dialog with seo-score-checks-<name> UL (verified for website_health). BUG5c — priority-fix-<id> opens seo-fix-dialog containing seo-fix-current, seo-fix-proposed, seo-fix-copy plus 'Approval required' text (all confirmed). BUG5d — all 5 priority action cards have data-testid=priority-approval-<id> with text 'Approval required'; backend priority_actions[*].approval_required=true confirmed by pytest. Frontend tabs: Priority actions + Technical SEO + On-Page SEO + Content SEO + Local SEO + Keyword Opportunities + Crawled pages + PageSpeed + History all rendered (visible in screenshot); note testids use dynamic category keys (seo-tab-actions, seo-tab-technical_seo, seo-tab-on_page_seo, seo-tab-content_seo, seo-tab-local_seo, seo-tab-keyword_opportunities, seo-tab-pages, seo-tab-psi, seo-tab-history). KeywordsPanel renders keywords-panel/keywords-live/keywords-suggested. Regression Phase 1-6 endpoints (businesses, reviews, ig-comments, approvals, reports/period, monitoring/run, discovery/search jibberish, whatsapp/threads, whatsapp/verify, admin/tenants) all 200. Isolation: bistro→brightsmile /seo/scans returns 404. Google status honest not_configured. PSI honestly unavailable from datacenter IP (correct).",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "SEO Fix Dialog + Score Explainer Dialog", "issues": ["React a11y warning: Missing Description/aria-describedby on Radix DialogContent for seo-fix-dialog and score-explainer dialog. Non-blocking but should add DialogDescription for screen readers."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_phase7_bugfixes.py",
+    "/app/backend/tests/test_phase7.py",
+    "/app/test_reports/pytest/phase7_bugfixes.xml",
+    "/app/test_reports/pytest/phase7_iter13.xml"
+  ],
+  "action_items": [
+    "(Optional) Add <DialogDescription> to seo-fix-dialog and score-explainer dialog to silence Radix a11y warnings.",
+    "(Optional documentation) Frontend tab data-testids for SEO categories use dynamic keys (seo-tab-actions, seo-tab-technical_seo, seo-tab-on_page_seo, seo-tab-content_seo, seo-tab-local_seo, seo-tab-keyword_opportunities). If test contracts require the shorter forms (seo-tab-priority, seo-tab-onpage, seo-tab-keywords) mentioned in the review-request, add aliases or update naming for consistency."
+  ],
+  "critical_code_review_comments": [
+    "seo_engine.py still ~1200+ lines — splitting into crawl/parse/rubric/keywords modules would help long-term maintenance. Non-blocking.",
+    "server.py continues to grow; carve Phase 7 SEO + Google endpoints into seo_router.py.",
+    "Sitemap regex fallback works for split <loc\\n> XML on sweetgreen — good defensive parsing; consider adding one unit test with a fixture sitemap containing weird whitespace so future refactors don't regress."
+  ],
+  "updated_files": ["/app/backend/tests/test_phase7_bugfixes.py"],
+  "success_rate": {"backend": "100% (11/11 bug-fix tests + 27/27 phase7 regression)", "frontend": "100% (all 5 UI wirings verified: viewpages toggle, score-checks dialog, fix-dialog current/proposed/copy, approval-required label, keywords panel)"},
+  "test_credentials": "owner@brightsmile.demo/Demo!2026 (biz_967f542af60d); owner@bistro22.demo/Demo!2026; admin@locallift.demo/Admin!2026",
+  "seed_data_creation": "One additional quick scan of sweetgreen.com on biz_967f542af60d during test (visible in History). Additive only.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "All 5 Phase 7 bug fixes verified. New regression test file at /app/backend/tests/test_phase7_bugfixes.py covers BUG1-5 explicitly. Frontend SEO tab testids use dynamic scoring category keys (seo-tab-<category_key>) not the short names in review request — visually all tabs render correctly. Radix DialogContent a11y warning is the only non-blocking concern."
+}

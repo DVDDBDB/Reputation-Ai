@@ -14,6 +14,7 @@ import {
     MapPin,
     ShieldCheck,
     Gauge,
+    Globe,
     Plus,
     Building2,
 } from "lucide-react";
@@ -34,6 +35,7 @@ const NAV = [
     { path: "/dashboard", label: "Home", icon: LayoutDashboard, testid: "nav-item-home", flag: null },
     { path: "/ai-manager", label: "AI Manager", icon: Bot, testid: "nav-item-ai-manager", flag: "ai_manager" },
     { path: "/audit", label: "Audit", icon: Gauge, testid: "nav-item-audit", flag: "audit" },
+    { path: "/seo", label: "SEO & Visibility", icon: Globe, testid: "nav-item-seo", flag: null },
     { path: "/reputation", label: "Reputation", icon: Star, testid: "nav-item-reputation", flag: "reputation" },
     { path: "/inbox", label: "Inbox", icon: MessageCircle, testid: "nav-item-inbox", flag: null },
     { path: "/approvals", label: "Approvals", icon: Inbox, testid: "nav-item-approvals", flag: "approvals" },

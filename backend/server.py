@@ -2192,3 +2192,348 @@ async def wa_report(business_id: str, days: int = 30,
                                    days=max(1, min(days, 90)))
     return {"report": r}
 
+
+# ===========================================================================
+# PHASE 7 — Real Website Crawler + Evidence-Based SEO Engine
+# ===========================================================================
+import seo_engine as seo
+import google_svc as google_svc
+
+
+class SeoScanStart(BaseModel):
+    kind: str = "quick"  # quick | full
+    website_url: Optional[str] = None
+
+
+@app.post("/api/businesses/{business_id}/seo/scan")
+async def seo_scan_start(business_id: str, payload: SeoScanStart,
+                          user: dict = Depends(resolve_current_user)):
+    biz = await _get_business_or_403(user["tenant_id"], business_id)
+    profile = await db.business_profiles.find_one({"business_id": business_id}, {"_id": 0}) or {}
+    url = (payload.website_url or biz.get("website_url")
+            or profile.get("website"))
+    if not url:
+        raise HTTPException(HTTP_400_BAD_REQUEST,
+                             "No website URL configured for this business.")
+    kind = payload.kind if payload.kind in ("quick", "full") else "quick"
+    scan_id = await seo.start_scan(user["tenant_id"], business_id, kind, url)
+    await audit(user["tenant_id"], "seo.scan_started", actor_kind="ai",
+                actor_user_id=user["id"], business_id=business_id,
+                metadata={"scan_id": scan_id, "kind": kind, "url": url})
+    return {"scan_id": scan_id, "kind": kind}
+
+
+@app.get("/api/businesses/{business_id}/seo/scans/{scan_id}")
+async def seo_scan_get(business_id: str, scan_id: str,
+                        include_pages: bool = True,
+                        user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    scan = await seo.get_scan(user["tenant_id"], business_id, scan_id)
+    if not scan:
+        raise HTTPException(HTTP_404_NOT_FOUND, "Scan not found")
+    if not include_pages:
+        scan = {k: v for k, v in scan.items() if k != "pages"}
+    return {"scan": scan}
+
+
+@app.get("/api/businesses/{business_id}/seo/latest")
+async def seo_scan_latest(business_id: str,
+                           user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    latest = await seo.latest_scan(user["tenant_id"], business_id)
+    prev = None
+    if latest:
+        prev_cur = db.seo_scans.find(
+            {"tenant_id": user["tenant_id"], "business_id": business_id,
+             "status": "completed", "id": {"$ne": latest["id"]}},
+            {"_id": 0}).sort("started_at", -1).limit(1)
+        prev_list = await prev_cur.to_list(1)
+        if prev_list:
+            prev = prev_list[0]
+    diff = seo.diff_scans(latest or {}, prev) if latest else {"has_previous": False}
+    return {"scan": latest, "diff": diff}
+
+
+@app.get("/api/businesses/{business_id}/seo/scans")
+async def seo_scans_list(business_id: str,
+                          user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    scans = await seo.list_scans(user["tenant_id"], business_id)
+    return {"scans": scans}
+
+
+class SeoFixPayload(BaseModel):
+    scan_id: str
+    issue_id: str
+    sample_url: Optional[str] = None
+
+
+@app.post("/api/businesses/{business_id}/seo/fix-with-ai")
+async def seo_fix_with_ai(business_id: str, payload: SeoFixPayload,
+                           user: dict = Depends(resolve_current_user)):
+    biz = await _get_business_or_403(user["tenant_id"], business_id)
+    scan = await seo.get_scan(user["tenant_id"], business_id, payload.scan_id)
+    if not scan:
+        raise HTTPException(HTTP_404_NOT_FOUND, "Scan not found")
+    issue = next((i for i in scan.get("issues", []) if i["id"] == payload.issue_id), None)
+    if not issue:
+        raise HTTPException(HTTP_404_NOT_FOUND, "Issue not found")
+    sample_page = None
+    target_url = payload.sample_url or (issue.get("affected_pages") or [None])[0]
+    if target_url:
+        sample_page = next((p for p in scan.get("pages", [])
+                             if p.get("url") == target_url), None)
+    memory = await db.ai_memories.find_one({"business_id": business_id}, {"_id": 0}) or {}
+    fix = await seo.ai_seo_fix(issue, sample_page, biz, memory)
+
+    # Route through Approval Inbox (type=seo_fix). Autonomy for review_replies
+    # AUTOPILOT does NOT auto-apply SEO edits — SEO always needs review because
+    # there is no live CMS. Applied state honestly labeled.
+    ap = Approval(
+        tenant_id=user["tenant_id"], business_id=business_id,
+        type="seo_fix", subject_id=payload.issue_id,
+        subject_summary=f"SEO · {issue.get('category', '').title()} — {issue.get('title')}",
+        proposed_payload={
+            "scan_id": payload.scan_id,
+            "issue_id": payload.issue_id,
+            "issue_title": issue.get("title"),
+            "category": issue.get("category"),
+            "fix_kind": issue.get("fix_kind"),
+            "sample_url": target_url,
+            "current": fix.get("current", ""),
+            "proposed": fix.get("proposed", ""),
+            "notes": fix.get("notes", ""),
+            "applied_state": "Copy-paste / CMS-ready (no live CMS connection)",
+        },
+        reason="SEO improvement drafted by AI — human review required before applying.",
+    )
+    await db.approvals.insert_one(ap.to_mongo())
+    await audit(user["tenant_id"], "seo.fix_with_ai", actor_kind="ai",
+                actor_user_id=user["id"], business_id=business_id,
+                metadata={"scan_id": payload.scan_id, "issue_id": payload.issue_id,
+                          "approval_id": ap.id, "fix_kind": issue.get("fix_kind")})
+    return {"approval": ap.to_mongo(), "fix": fix}
+
+
+# ---- Google Search Console + Analytics --------------------------------------
+
+@app.get("/api/businesses/{business_id}/google/status")
+async def google_status(business_id: str,
+                         user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    return {"google": await google_svc.get_status_public(user["tenant_id"], business_id)}
+
+
+@app.get("/api/businesses/{business_id}/google/oauth-url")
+async def google_oauth_url(business_id: str, provider: str, redirect_uri: str,
+                            user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    try:
+        url = google_svc.build_auth_url(user["tenant_id"], business_id, provider, redirect_uri)
+        return {"url": url, "configured": True}
+    except ValueError as e:
+        if str(e) == "google_oauth_not_configured":
+            return {"configured": False,
+                    "message": ("Google OAuth is not configured on this server. "
+                                 "Set GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET "
+                                 "environment variables (from Google Cloud Console → Credentials) "
+                                 "and restart the backend.")}
+        raise HTTPException(HTTP_400_BAD_REQUEST, str(e))
+
+
+class GoogleExchangeCode(BaseModel):
+    provider: str
+    code: str
+    redirect_uri: str
+
+
+@app.post("/api/businesses/{business_id}/google/exchange-code")
+async def google_exchange_code(business_id: str, payload: GoogleExchangeCode,
+                                user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    r = await google_svc.exchange_code(user["tenant_id"], business_id,
+                                         payload.provider, payload.code,
+                                         payload.redirect_uri)
+    return {"result": r,
+            "google": await google_svc.get_status_public(user["tenant_id"], business_id)}
+
+
+@app.post("/api/businesses/{business_id}/google/{provider}/verify")
+async def google_verify(business_id: str, provider: str,
+                         user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    r = await google_svc.verify_connection(user["tenant_id"], business_id, provider)
+    return {"result": r,
+            "google": await google_svc.get_status_public(user["tenant_id"], business_id)}
+
+
+@app.post("/api/businesses/{business_id}/google/{provider}/disconnect")
+async def google_disconnect(business_id: str, provider: str,
+                             user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    await google_svc.disconnect(user["tenant_id"], business_id, provider)
+    return {"google": await google_svc.get_status_public(user["tenant_id"], business_id)}
+
+
+# ===========================================================================
+# PHASE 8 — AEO / GEO / AI Visibility / Competitors
+# ===========================================================================
+import visibility as vis
+
+
+class CompetitorPayload(BaseModel):
+    name: str
+    website: Optional[str] = None
+    reason: Optional[str] = None
+
+
+@app.get("/api/businesses/{business_id}/competitors")
+async def competitors_list(business_id: str,
+                            user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    rows = await db.competitors.find(
+        {"tenant_id": user["tenant_id"], "business_id": business_id},
+        {"_id": 0}).sort("created_at", -1).to_list(30)
+    return {"competitors": rows}
+
+
+@app.post("/api/businesses/{business_id}/competitors")
+async def competitors_add(business_id: str, payload: CompetitorPayload,
+                           user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    now = utcnow().isoformat()
+    doc = {"id": new_id("cmp"), "tenant_id": user["tenant_id"],
+            "business_id": business_id, "name": payload.name.strip(),
+            "website": (payload.website or "").strip() or None,
+            "reason": payload.reason or "",
+            "auto_suggested": False, "source": "user_added",
+            "created_at": now}
+    await db.competitors.insert_one(doc)
+    doc.pop("_id", None)
+    return {"competitor": doc}
+
+
+@app.delete("/api/businesses/{business_id}/competitors/{cid}")
+async def competitors_delete(business_id: str, cid: str,
+                              user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    r = await db.competitors.delete_one(
+        {"tenant_id": user["tenant_id"], "business_id": business_id, "id": cid})
+    if r.deleted_count == 0:
+        raise HTTPException(HTTP_404_NOT_FOUND, "Competitor not found")
+    return {"ok": True}
+
+
+@app.post("/api/businesses/{business_id}/competitors/suggest")
+async def competitors_suggest(business_id: str,
+                                user: dict = Depends(resolve_current_user)):
+    biz = await _get_business_or_403(user["tenant_id"], business_id)
+    memory = await db.ai_memories.find_one({"business_id": business_id}, {"_id": 0}) or {}
+    suggested = await vis.suggest_competitors(biz, memory, count=5)
+    return {"suggested": suggested}
+
+
+@app.post("/api/businesses/{business_id}/competitors/analyse")
+async def competitors_analyse(business_id: str,
+                                user: dict = Depends(resolve_current_user)):
+    biz = await _get_business_or_403(user["tenant_id"], business_id)
+    memory = await db.ai_memories.find_one({"business_id": business_id}, {"_id": 0}) or {}
+    profile = await db.business_profiles.find_one({"business_id": business_id}, {"_id": 0}) or {}
+    # Analyse business itself against same pipeline for fair compare
+    website = biz.get("website_url") or profile.get("website")
+    if not website:
+        raise HTTPException(HTTP_400_BAD_REQUEST,
+                             "Business website not configured — cannot compare.")
+    biz_analysis = await vis.analyse_competitor({
+        "id": "self", "name": biz["name"], "website": website})
+    comps = await db.competitors.find(
+        {"tenant_id": user["tenant_id"], "business_id": business_id},
+        {"_id": 0}).to_list(10)
+    comp_analyses = await asyncio.gather(*[vis.analyse_competitor(c) for c in comps])
+    narrative = await vis.build_competitor_comparison(biz_analysis, list(comp_analyses))
+    return {"business": biz_analysis, "competitors": list(comp_analyses),
+             "narrative": narrative}
+
+
+class VisibilityTestPayload(BaseModel):
+    queries: list[str]
+    engines: Optional[list[str]] = None  # optional filter: ["openai_gpt", "gemini_flash"]
+
+
+@app.post("/api/businesses/{business_id}/visibility/test")
+async def visibility_test_run(business_id: str, payload: VisibilityTestPayload,
+                                user: dict = Depends(resolve_current_user)):
+    biz = await _get_business_or_403(user["tenant_id"], business_id)
+    comps = await db.competitors.find(
+        {"tenant_id": user["tenant_id"], "business_id": business_id},
+        {"_id": 0}).to_list(20)
+    comp_names = [c.get("name") for c in comps if c.get("name")]
+    engines = vis.AI_ENGINES
+    if payload.engines:
+        engines = [e for e in vis.AI_ENGINES if e["key"] in payload.engines]
+    probes = await vis.run_visibility_probes(biz, payload.queries, comp_names, engines)
+    # Persist
+    now = utcnow().isoformat()
+    for p in probes:
+        await db.visibility_tests.insert_one({
+            "id": new_id("vt"),
+            "tenant_id": user["tenant_id"],
+            "business_id": business_id,
+            **p,
+            "created_at": now,
+        })
+    return {"probes": probes,
+             "disclaimer": vis.AI_VISIBILITY_DISCLAIMER}
+
+
+@app.get("/api/businesses/{business_id}/visibility/history")
+async def visibility_history(business_id: str, limit: int = 60,
+                              user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    rows = await db.visibility_tests.find(
+        {"tenant_id": user["tenant_id"], "business_id": business_id},
+        {"_id": 0}).sort("created_at", -1).limit(min(limit, 200)).to_list(200)
+    return {"tests": rows, "disclaimer": vis.AI_VISIBILITY_DISCLAIMER}
+
+
+class AeoAnswerPayload(BaseModel):
+    scan_id: str
+    question_id: str
+
+
+@app.post("/api/businesses/{business_id}/aeo/generate-answer")
+async def aeo_generate_answer(business_id: str, payload: AeoAnswerPayload,
+                               user: dict = Depends(resolve_current_user)):
+    biz = await _get_business_or_403(user["tenant_id"], business_id)
+    scan = await seo.get_scan(user["tenant_id"], business_id, payload.scan_id)
+    if not scan:
+        raise HTTPException(HTTP_404_NOT_FOUND, "Scan not found")
+    q = next((x for x in scan.get("questions", []) if x["id"] == payload.question_id), None)
+    if not q:
+        raise HTTPException(HTTP_404_NOT_FOUND, "Question not found")
+    memory = await db.ai_memories.find_one({"business_id": business_id}, {"_id": 0}) or {}
+    ans = await vis.ai_answer_content(q, biz, memory)
+    # Route through Approval Inbox as aeo_fix
+    ap = Approval(
+        tenant_id=user["tenant_id"], business_id=business_id,
+        type="aeo_fix", subject_id=payload.question_id,
+        subject_summary=f"AEO answer · {q['question'][:80]}",
+        proposed_payload={
+            "scan_id": payload.scan_id,
+            "question_id": payload.question_id,
+            "question": q["question"],
+            "current_coverage": q.get("coverage", {}),
+            "proposed_heading": ans["suggested_heading"],
+            "proposed_answer": ans["answer"],
+            "applied_state": "Copy-paste / CMS-ready (no live CMS connection)",
+        },
+        reason=f"AI-drafted answer for AEO question '{q['question'][:80]}'",
+    )
+    await db.approvals.insert_one(ap.to_mongo())
+    await audit(user["tenant_id"], "aeo.generate_answer", actor_kind="ai",
+                actor_user_id=user["id"], business_id=business_id,
+                metadata={"scan_id": payload.scan_id,
+                          "question_id": payload.question_id,
+                          "approval_id": ap.id})
+    return {"answer": ans, "approval": ap.to_mongo()}
+

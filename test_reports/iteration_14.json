@@ -1,0 +1,37 @@
+{
+  "summary": "Phase 8 (AEO / GEO / AI Visibility / Competitors) backend fully verified via new /app/backend/tests/test_phase8.py — 30/30 tests PASS. Sweetgreen scan completes with aeo_overall + 6 aeo_* sub-scores, geo_overall + 6 geo_* sub-scores, ai_visibility + digital_visibility_overall composite; questions[] has 12 entries each with coverage {status, evidence_url, match_ratio}; external_signals contains nominatim/wikipedia/wikidata objects; ai_visibility_probes[] has real response_text and both GPT (OpenAI) and Gemini 3 Flash (Google) engine_labels, all carrying source='AI_VISIBILITY_TEST'; ai_visibility_disclaimer contains 'directional snapshot'. Stage progression observed (Discovering / Crawling / Checking AEO / Checking AI visibility / Generating AI recommendations / Complete, all with trailing ellipsis). Competitors CRUD + suggest + analyse all work; analyse returns {business, competitors, narrative:{doing_better, recommendations, source:'AI_ANALYSIS'}}. /visibility/test + /visibility/history work and persist with source='AI_VISIBILITY_TEST'. /aeo/generate-answer creates Approval type='aeo_fix' with proposed_heading + proposed_answer + applied_state. Isolation confirmed: bistro→brightsmile /competitors and /visibility/history both 404. openapi.json exposes all 7 Phase 8 routes. Regression Phase 1-7 endpoints (businesses, reviews, ig-comments, approvals, reports/period, monitoring/run, discovery/search, whatsapp/threads+verify, admin/tenants, seo scans, google status) all 200. Phase 7 phantom-free re-verified (sitemap_urls>0, homepage has_schema=true with 'Organization', all 5 SEO categories still present). FRONTEND is BROKEN: /seo page throws runtime error 'QuestionsPanel is not defined' immediately when a completed scan is present. QuestionsPanel/VisibilityPanel/CompetitorsPanel are referenced on SEO.jsx lines 283/286/289 but are not defined in the file and not imported from anywhere else in /app/frontend/src. The empty-state (no scan yet) still renders, but as soon as any completed scan for the current business is loaded, React unmounts the whole SEO page with a runtime error. This blocks every Phase 8 frontend test (question-generate, aeo-answer-dialog, visibility-queries, visibility-run, visibility-probes, competitor-name/website/add/list/analysis).",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "SEO.jsx Phase 8 panels", "issue": "QuestionsPanel, VisibilityPanel and CompetitorsPanel components are referenced (lines 283, 286, 289) but NOT defined in /app/frontend/src/pages/SEO.jsx and NOT imported from any other file. Runtime error 'QuestionsPanel is not defined' crashes the entire /seo page whenever the current business has a completed scan. Empty state renders fine because these components are only mounted inside TabsContent that depends on a loaded scan.", "selector": "[data-testid='seo-tab-questions'] / [data-testid='seo-tab-visibility'] / [data-testid='seo-tab-competitors']", "priority": "CRITICAL"}
+    ],
+    "integration_issues": [
+      {"flow": "AEO Question → generate-answer → aeo-answer-dialog", "issue": "Cannot test — parent page crashes before Questions tab is reachable.", "affected_selectors": ["question-generate-<id>", "aeo-answer-dialog"]},
+      {"flow": "AI Visibility test run", "issue": "Cannot test — page crashes.", "affected_selectors": ["visibility-queries", "visibility-run", "visibility-probes"]},
+      {"flow": "Competitors add/list/delete/analyse", "issue": "Cannot test — page crashes.", "affected_selectors": ["competitor-name", "competitor-website", "competitor-add", "competitor-list", "competitor-analysis"]}
+    ],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_phase8.py",
+    "/app/test_reports/pytest/phase8_iter14.xml"
+  ],
+  "action_items": [
+    "CRITICAL: Define (or import) QuestionsPanel, VisibilityPanel, CompetitorsPanel in /app/frontend/src/pages/SEO.jsx. Each must render the data-testids from the review request: QuestionsPanel → question-generate-<id>, aeo-answer-dialog with heading+proposed_answer; VisibilityPanel → visibility-queries textarea, visibility-run button, visibility-probes list, disclaimer banner; CompetitorsPanel → competitor-name/website/add form, competitor-list with delete buttons, AI-suggest + analyse buttons, competitor-analysis panel with side-by-side table + doing_better + recommendations lists.",
+    "After fix, run: pytest /app/backend/tests/test_phase8.py plus a Playwright pass on /seo with a completed scan on the current business."
+  ],
+  "critical_code_review_comments": [
+    "server.py is now 2540 lines — Phase 8 endpoints (lines 2379-2540) should be extracted into visibility_router.py alongside the seo_router.py suggestion from iteration 13.",
+    "visibility.py is 875 lines and mixes AEO analysis, question discovery, GEO, AI probes and competitor logic — split into aeo.py / geo.py / probes.py / competitors.py for maintainability.",
+    "Frontend SEO.jsx (744 lines) currently references three components that don't exist — this indicates the file was left in a broken intermediate state. Add a smoke test in CI (yarn build + basic page mount) to catch 'X is not defined' before shipping.",
+    "AI_ENGINES uses model 'gpt-5.4' and 'gemini-3-flash' — these are unusual identifiers; ensure emergentintegrations recognises them or add a fallback."
+  ],
+  "updated_files": ["/app/backend/tests/test_phase8.py"],
+  "success_rate": {"backend": "100% (30/30 phase8 + all phase1-7 regression)", "frontend": "0% (SEO page crashes with ReferenceError as soon as a scan exists; empty-state renders only)"},
+  "test_credentials": "owner@brightsmile.demo/Demo!2026 (biz_967f542af60d); owner@bistro22.demo/Demo!2026; admin@locallift.demo/Admin!2026",
+  "seed_data_creation": "Added two TEST_-prefixed competitors (TEST_Aspen Dental, TEST_Castle Dental) on biz_967f542af60d during the analyse test; one auto-deleted. New sweetgreen scan on biz_967f542af60d during test module. Additional visibility_tests inserted with source='AI_VISIBILITY_TEST'.",
+  "retest_needed": true,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Backend Phase 8 is solid — reuse /app/backend/tests/test_phase8.py as regression. The only blocker is the missing QuestionsPanel/VisibilityPanel/CompetitorsPanel definitions in /app/frontend/src/pages/SEO.jsx. Once E1 adds those components, retest with Playwright: (1) select 'Bright Smile Dental' from the business switcher — Megatronix Vision has no scans, brightsmile has scans; (2) click seo-tab-questions/visibility/competitors; (3) verify testids listed in the review request. Backend already supports every flow.",
+  "rca of the issue": "SEO.jsx references three JSX elements <QuestionsPanel>, <VisibilityPanel>, <CompetitorsPanel> without any local function declaration nor import. Repro: login as owner@brightsmile.demo → open /seo → switch company to 'Bright Smile Dental' (which has stored scans) → React immediately throws 'QuestionsPanel is not defined' (captured Emergent Runtime error overlay). Mitigation: implement/import these three panel components as described in the review request; they must consume props { scan, businessId } / { businessId } consistent with the JSX call sites in SEO.jsx (lines 283, 286, 289)."
+}
