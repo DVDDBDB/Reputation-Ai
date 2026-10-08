@@ -1,6 +1,6 @@
 """LLM + AI tool executor for LocalLift AI.
 
-Uses emergentintegrations with the Emergent LLM key. Tools mutate data through
+Uses the internal llm_client (litellm). Tools mutate data through
 the Autonomy + Safety guardrail system.
 """
 from __future__ import annotations
@@ -11,7 +11,7 @@ import re
 from datetime import datetime, timedelta
 from typing import Any, Optional
 
-from emergentintegrations.llm.chat import LlmChat, UserMessage
+from llm_client import LlmChat, UserMessage
 
 from db import (
     Approval,
@@ -26,9 +26,6 @@ from db import (
     utcnow,
 )
 
-EMERGENT_LLM_KEY = os.environ["EMERGENT_LLM_KEY"]
-AI_PROVIDER = os.environ.get("AI_MODEL_PROVIDER", "openai")
-AI_MODEL = os.environ.get("AI_MODEL_NAME", "gpt-5.4")
 
 # ---------------------------------------------------------------------------
 # Safety guardrails
@@ -98,11 +95,7 @@ async def audit(
 # ---------------------------------------------------------------------------
 
 def _chat(session_id: str, system_message: str) -> LlmChat:
-    return LlmChat(
-        api_key=EMERGENT_LLM_KEY,
-        session_id=session_id,
-        system_message=system_message,
-    ).with_model(AI_PROVIDER, AI_MODEL)
+    return LlmChat(session_id=session_id, system_message=system_message)
 
 
 async def analyse_review(text: str, rating: int) -> dict:

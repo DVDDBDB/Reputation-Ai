@@ -13,7 +13,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from emergentintegrations.llm.chat import LlmChat, UserMessage
+from llm_client import LlmChat, UserMessage
 
 from db import (
     Alert,
@@ -23,16 +23,13 @@ from db import (
     utcnow,
 )
 
-EMERGENT_LLM_KEY = os.environ["EMERGENT_LLM_KEY"]
-AI_PROVIDER = os.environ.get("AI_MODEL_PROVIDER", "openai")
-AI_MODEL = os.environ.get("AI_MODEL_NAME", "gpt-5.4")
 
 logger = logging.getLogger("locallift.monitoring")
 
 
 def _chat(session_id: str, system: str) -> LlmChat:
-    return LlmChat(api_key=EMERGENT_LLM_KEY, session_id=session_id,
-                   system_message=system).with_model(AI_PROVIDER, AI_MODEL)
+    return LlmChat(session_id=session_id,
+                   system_message=system)
 
 
 def _extract_json(text: str) -> Any:

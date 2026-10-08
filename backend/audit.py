@@ -12,14 +12,11 @@ import os
 import re
 from typing import Any
 
-from emergentintegrations.llm.chat import LlmChat, UserMessage
+from llm_client import LlmChat, UserMessage
 
 from db import Audit, AuditIssue, db, new_id, utcnow
 from discovery import _fetch_meta, _extract_json
 
-EMERGENT_LLM_KEY = os.environ["EMERGENT_LLM_KEY"]
-AI_PROVIDER = os.environ.get("AI_MODEL_PROVIDER", "openai")
-AI_MODEL = os.environ.get("AI_MODEL_NAME", "gpt-5.4")
 
 
 SECTIONS = [
@@ -44,8 +41,8 @@ SECTION_LABELS = {
 
 
 def _chat(session_id: str, system: str) -> LlmChat:
-    return LlmChat(api_key=EMERGENT_LLM_KEY, session_id=session_id,
-                   system_message=system).with_model(AI_PROVIDER, AI_MODEL)
+    return LlmChat(session_id=session_id,
+                   system_message=system)
 
 
 def _status_from_score(s: int) -> str:

@@ -20,16 +20,13 @@ from typing import Any, Optional
 
 import httpx
 from cryptography.fernet import Fernet
-from emergentintegrations.llm.chat import LlmChat, UserMessage
+from llm_client import LlmChat, UserMessage
 
 from db import Approval, AuditLog, db, iso, new_id, utcnow
 from ai_service import audit, RISK_KEYWORDS
 
 logger = logging.getLogger("locallift.whatsapp")
 
-EMERGENT_LLM_KEY = os.environ["EMERGENT_LLM_KEY"]
-AI_PROVIDER = os.environ.get("AI_MODEL_PROVIDER", "openai")
-AI_MODEL = os.environ.get("AI_MODEL_NAME", "gpt-5.4")
 
 META_GRAPH_BASE = "https://graph.facebook.com/v22.0"
 
@@ -40,7 +37,8 @@ META_GRAPH_BASE = "https://graph.facebook.com/v22.0"
 
 def _fernet_key() -> bytes:
     seed = (os.environ.get("WHATSAPP_ENC_SECRET")
-            or os.environ.get("EMERGENT_LLM_KEY", "locallift-phase6"))
+            or os.environ.get("EMERGENT_LLM_KEY")
+            or os.environ["LLM_API_KEY"])
     digest = hashlib.sha256(seed.encode("utf-8")).digest()
     return base64.urlsafe_b64encode(digest)
 
@@ -162,8 +160,8 @@ def _detect_language_fast(text: str) -> str:
 # ---------------------------------------------------------------------------
 
 def _chat(session_id: str, system_message: str) -> LlmChat:
-    return LlmChat(api_key=EMERGENT_LLM_KEY, session_id=session_id,
-                   system_message=system_message).with_model(AI_PROVIDER, AI_MODEL)
+    return LlmChat(session_id=session_id,
+                   system_message=system_message)
 
 
 def _extract_json(text: str) -> Any:

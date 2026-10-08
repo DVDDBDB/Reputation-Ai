@@ -1,0 +1,18 @@
+{
+  "summary": "Backend verification of emergentintegrations->litellm migration PASS. Created /app/backend/tests/test_llm_migration.py (24 tests, all green in 72s): migration hygiene (no emergentintegrations imports in /app/backend, /tmp/vps_venv/bin/python cannot import emergentintegrations, same venv imports server.py cleanly from /app/backend, requirements.txt lacks emergentintegrations and pins litellm==1.80.0, no hardcoded sk-emergent-/sk-proj/AIzaSy keys in code/docs), real AI flows against preview backend using biz_50bb15d8ed8c (briefing regenerate -> real headline, AI Manager chat 'what is our average rating' -> grounded reply, AI chat 'draft replies to pending reviews' -> 200, POST /api/reviews/{id}/generate_reply -> non-empty reply_text, visibility test probes return both GPT (OpenAI) and Gemini 2.5 Flash (Google) with 400+ char response_text and no error, weekly period report -> real what_happened narrative, review-protocol/regenerate -> 200, audit/run -> 200), Instagram webhook (GET with valid META_WEBHOOK_VERIFY_TOKEN echoes challenge 200, wrong token 403 without echo, POST JSON -> 200 {status:received}), WhatsApp webhook (bad token -> 403), regression (businesses/reviews/approvals/competitors all 200), ZIP deliverable at https://reputation-ai-8.preview.emergentagent.com/locallift-ai-vps.zip 200 application/zip, contains locallift-ai/backend+frontend+DEPLOYMENT.md+.env.example+frontend/.env.example, 160 entries, zero node_modules/__pycache__/.env/memory entries, zip's requirements.txt lacks emergentintegrations and has litellm==1.80.0, and the actual EMERGENT_LLM_KEY and META_WEBHOOK_VERIFY_TOKEN values from /app/backend/.env are byte-not-present in the zip. Frontend smoke: owner@brightsmile.demo logs in successfully to /dashboard with full briefing+alerts rendered.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": ["/app/backend/tests/test_llm_migration.py", "/app/test_reports/pytest/llm_migration.xml"],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "DEPLOYMENT.md line 203 includes the placeholder string `sk-emergent-...` as an illustrative example in an env-var table — not a real key, but worth flagging that secret-scanning tools may still match the prefix. Consider replacing with `sk-emergent-<redacted>` or `<EMERGENT_UNIVERSAL_KEY>` to be unambiguous."
+  ],
+  "updated_files": ["/app/backend/tests/test_llm_migration.py"],
+  "success_rate": {"backend": "100% (24/24)", "frontend": "login smoke OK"},
+  "test_credentials": "owner@brightsmile.demo / Demo!2026",
+  "seed_data_creation": "None (reused existing demo seed; AI calls produced real responses but no new persisted records required).",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Migration from emergentintegrations to public litellm via /app/backend/llm_client.py is fully verified. Reusable regression file: /app/backend/tests/test_llm_migration.py — run with `python -m pytest backend/tests/test_llm_migration.py` from /app (uses xdist, ~72s). Visibility API returns probes with keys `engine_key` + `engine_label` (not `engine`). GET /api/businesses returns {businesses:[...]} wrapper, not a bare list. VPS venv is at /tmp/vps_venv (preserved per task note). First business is biz_50bb15d8ed8c (Megatronix Vision).",
+  "rca of the issue": "N/A"
+}

@@ -19,7 +19,7 @@ from typing import Any, Optional
 from urllib.parse import urlparse
 
 import httpx
-from emergentintegrations.llm.chat import LlmChat, UserMessage
+from llm_client import LLM_MODEL, LLM_MODEL_GEMINI, LlmChat, UserMessage
 
 from db import db, new_id, utcnow
 import search as ph5_search
@@ -27,12 +27,11 @@ import seo_engine as seo
 
 logger = logging.getLogger("locallift.visibility")
 
-EMERGENT_LLM_KEY = os.environ["EMERGENT_LLM_KEY"]
 
 AI_ENGINES = [
-    {"key": "openai_gpt", "provider": "openai", "model": "gpt-5.4",
+    {"key": "openai_gpt", "model": LLM_MODEL,
      "label": "GPT (OpenAI)"},
-    {"key": "gemini_flash", "provider": "gemini", "model": "gemini-2.5-flash",
+    {"key": "gemini_flash", "model": LLM_MODEL_GEMINI,
      "label": "Gemini 2.5 Flash (Google)"},
 ]
 
@@ -42,9 +41,8 @@ AI_VISIBILITY_DISCLAIMER = (
 )
 
 
-def _chat(session_id: str, system: str, provider="openai", model="gpt-5.4") -> LlmChat:
-    return LlmChat(api_key=EMERGENT_LLM_KEY, session_id=session_id,
-                   system_message=system).with_model(provider, model)
+def _chat(session_id: str, system: str, model: str | None = None) -> LlmChat:
+    return LlmChat(session_id=session_id, system_message=system, model=model)
 
 
 def _extract_json(text: str) -> Any:
@@ -680,7 +678,6 @@ async def _probe_one(engine: dict, query: str, business_name: str,
     )
     try:
         resp = await _chat(f"vis-{new_id('v')}", system,
-                             provider=engine["provider"],
                              model=engine["model"]).send_message(
             UserMessage(text=query))
         text = (resp or "").strip()

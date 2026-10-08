@@ -23,6 +23,12 @@
 ### WhatsApp Reporting
 - `GET /whatsapp/report?days=30` returns total conversations, AI vs human handled, unanswered, avg response time, top intents, complaints, appointments, leads, AI resolution rate + AI narrative ("what customers asked most", "needed staff intervention", "FAQs to add"). Rendered in Reports page under existing Daily/Weekly/Monthly tabs.
 
+## 2026-10-08 · VPS portability — emergentintegrations → litellm
+- New `backend/llm_client.py` (LlmChat/UserMessage shim on public litellm==1.80.0). Env: LLM_API_KEY (> EMERGENT_LLM_KEY), LLM_BASE_URL (preview: https://integrations.emergentagent.com/llm), LLM_MODEL (> AI_MODEL_NAME > gpt-5.4), LLM_MODEL_GEMINI (gemini/gemini-2.5-flash), LLM_GEMINI_API_KEY.
+- 9 modules migrated; requirements.txt public-only; whatsapp Fernet fallback no longer hardcoded.
+- Added /app/DEPLOYMENT.md, /app/.env.example, ZIP at /locallift-ai-vps.zip. Instagram webhook GET/POST at /api/webhooks/instagram (META_WEBHOOK_VERIFY_TOKEN, optional META_APP_SECRET HMAC).
+- Tested: iteration_16 24/24 backend pass, fresh py3.12 venv install OK.
+
 ## 2026-09-27 · Phase 8 Bug-fix Pass (2 defects → fixed)
 - **BUG 1 rubric aggregation**: `_check()` was earning full weight for any falsy-but-not-`False` input (empty strings, empty lists like `"" and phone_pages >= 1`), so categories with failed checks still scored 100. Fixed with strict `bool()` coercion in `visibility.analyse_aeo._check`, `visibility.analyse_geo._check`, and `seo_engine._rubric_check`. Verified: `geo_business_consistency=0` (3 fails), `geo_external_citations=0` (3 fails), `aeo_entity_clarity=30` (2 fails weight 70/100) — scores now truthfully reflect check outcomes.
 - **BUG 2 Gemini probe unavailable**: `gemini-3-flash` model id was invalid on the emergent proxy. Switched to `gemini-2.5-flash` (verified working: 591-char real response). `ai_visibility_score_from_probes()` and the scoring-checks block now exclude probes with an `error` field from the denominator so an engine outage does not count as "not mentioned"; excluded probes render an honest "engine unavailable" check row with weight 0.
