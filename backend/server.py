@@ -2007,6 +2007,46 @@ async def wa_webhook_event(business_id: str, request: Request):
     return r
 
 
+# ---- Instagram webhook (Meta standard) -------------------------------------
+# Paste into Meta App Dashboard: callback URL = {REACT_APP_BACKEND_URL}/api/webhooks/instagram,
+# verify token = META_WEBHOOK_VERIFY_TOKEN from backend/.env.
+
+@app.get("/api/webhooks/instagram")
+async def ig_webhook_verify(request: Request):
+    import hmac
+    params = request.query_params
+    expected = os.environ.get("META_WEBHOOK_VERIFY_TOKEN", "")
+    token = params.get("hub.verify_token", "")
+    if (params.get("hub.mode") != "subscribe" or not expected
+            or not hmac.compare_digest(token, expected)):
+        raise HTTPException(HTTP_403_FORBIDDEN, "verify_token mismatch")
+    return Response(content=params.get("hub.challenge", ""), media_type="text/plain")
+
+
+@app.post("/api/webhooks/instagram")
+async def ig_webhook_event(request: Request):
+    import hashlib
+    import hmac
+    raw = await request.body()
+    # Signature is only enforced when META_APP_SECRET is set; otherwise events are accepted unsigned.
+    secret = os.environ.get("META_APP_SECRET", "")
+    if secret:
+        sig = request.headers.get("X-Hub-Signature-256", "")
+        digest = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, digest):
+            raise HTTPException(HTTP_403_FORBIDDEN, "invalid signature")
+    try:
+        payload = json.loads(raw or b"{}")
+    except ValueError:
+        payload = {"raw": raw.decode("utf-8", "replace")}
+    logger.info("instagram_webhook_event %s", json.dumps({
+        "received_at": datetime.now(timezone.utc).isoformat(),
+        "signature_verified": bool(secret),
+        "payload": payload,
+    }))
+    return {"status": "received"}
+
+
 # ---- Threads + messages ----------------------------------------------------
 
 @app.get("/api/businesses/{business_id}/whatsapp/threads")
