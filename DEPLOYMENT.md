@@ -174,6 +174,12 @@ Meta webhooks require a valid public HTTPS certificate.
 | `META_APP_SECRET` | no | `server.py` | When set, enforces `X-Hub-Signature-256` on `POST /api/webhooks/instagram` |
 | `GOOGLE_OAUTH_CLIENT_ID` | no | `google_svc.py` | Google Search Console / GA4 OAuth |
 | `GOOGLE_OAUTH_CLIENT_SECRET` | no | `google_svc.py` | Google Search Console / GA4 OAuth |
+| `GOOGLE_PLACES_API_KEY` | **strongly recommended** | `presence_providers.py` | Google Places API (New). Detects the Google Business Profile, phone, address, website and category, and powers the GBP analysis (rating, reviews, hours, photos). `GOOGLE_MAPS_API_KEY` is accepted as an alias. See `PRESENCE_DETECTION_SETUP.md` |
+| `SERPER_API_KEY` | **strongly recommended** | `presence_providers.py` | serper.dev Google search — finds Instagram / Facebook / LinkedIn handles and the website. Also a Maps fallback when no Places key is set |
+| `SERPAPI_API_KEY` | no | `presence_providers.py` | Alternative to Serper (used only if `SERPER_API_KEY` is unset) |
+| `BRAVE_SEARCH_API_KEY` | no | `presence_providers.py` | Alternative to Serper/SerpAPI |
+| `DISCOVERY_COUNTRY` | no | `presence_providers.py` | ISO-2 country bias for search + phone formatting, e.g. `IN` |
+| `TOKEN_ENCRYPTION_KEY` | for Instagram OAuth | `instagram_oauth.py`, `presence_analysis.py` | Fernet key for Instagram tokens; also lets the presence analysis read live Instagram metrics for connected accounts |
 | `MONITORING_INTERVAL_SECONDS` | no | `monitoring.py` | Background monitoring loop interval. Default `1800` |
 | `APP_URL` | no | `llm_client.py` | Optional `X-App-ID` header sent to `LLM_BASE_URL` gateways (falls back to `REACT_APP_BACKEND_URL` if that is in the process env) |
 | `EMERGENT_LLM_KEY` | legacy | `llm_client.py`, `whatsapp.py` | Backwards-compat fallback only. Not needed on a VPS |

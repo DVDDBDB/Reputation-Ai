@@ -571,6 +571,8 @@ async def ensure_indexes() -> None:
     await db.briefings.create_index([("business_id", 1), ("for_date", 1)])
     await db.weekly_reports.create_index([("business_id", 1), ("week_start", 1)])
     await db.audits.create_index([("tenant_id", 1), ("business_id", 1), ("created_at", -1)])
+    await db.presence_analyses.create_index([("tenant_id", 1), ("business_id", 1), ("created_at", -1)])
+    await db.presence_analyses.create_index("id", unique=True)
     await db.business_profiles.create_index("business_id", unique=True)
     await db.review_protocols.create_index("business_id", unique=True)
     await db.ig_comments.create_index([("tenant_id", 1), ("business_id", 1), ("created_at", -1)])

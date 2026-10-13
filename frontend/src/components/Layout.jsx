@@ -17,6 +17,7 @@ import {
     Globe,
     Plus,
     Building2,
+    Radar,
 } from "lucide-react";
 import CommandBar from "@/components/CommandBar";
 import {
@@ -33,6 +34,7 @@ import { Toaster } from "@/components/ui/sonner";
 
 const NAV = [
     { path: "/dashboard", label: "Home", icon: LayoutDashboard, testid: "nav-item-home", flag: null },
+    { path: "/presence", label: "Presence Analysis", icon: Radar, testid: "nav-item-presence", flag: null },
     { path: "/ai-manager", label: "AI Manager", icon: Bot, testid: "nav-item-ai-manager", flag: "ai_manager" },
     { path: "/audit", label: "Audit", icon: Gauge, testid: "nav-item-audit", flag: "audit" },
     { path: "/seo", label: "SEO & Visibility", icon: Globe, testid: "nav-item-seo", flag: null },

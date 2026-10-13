@@ -108,6 +108,8 @@ from discovery import (
     refine_field as v2_refine_field,
     verify_url as v2_verify_url,
 )
+import presence_analysis as presence_svc
+from presence_providers import providers_status as discovery_providers_status
 from profile import (
     get_company_profile,
     update_profile_field,
@@ -138,6 +140,7 @@ app = FastAPI(title="LocalLift AI API", version="0.1.0",
 async def _startup() -> None:
     await ensure_indexes()
     # Production: preserve existing/demo records; no automatic seeding or cleanup.
+    await presence_svc.mark_interrupted()
     start_background_monitoring()
 
 # ---------------------------------------------------------------------------
@@ -831,6 +834,8 @@ app.add_middleware(
 
 class OnboardDiscoverPayload(BaseModel):
     name: str
+    city: Optional[str] = None
+    description: Optional[str] = None
 
 
 class OnboardConfirmPayload(BaseModel):
@@ -856,8 +861,7 @@ async def onboarding_discover(payload: OnboardDiscoverPayload,
         raise HTTPException(HTTP_400_BAD_REQUEST, "Company name is required")
     # Phase 5: route to the real-search v2 pipeline. Return both new-format
     # and a compat `matches` array so any older frontend keeps working.
-    result = await v2_discover(payload.name.strip(),
-                                getattr(payload, "city", None))
+    result = await v2_discover(payload.name.strip(), payload.city, payload.description)
     matches = []
     for c in result.get("candidates", []):
         matches.append({
@@ -1634,20 +1638,30 @@ async def admin_modules(user: dict = Depends(resolve_current_user)):
 class DiscoverPayload(BaseModel):
     name: str
     city: Optional[str] = None
+    description: Optional[str] = None
+
+
+@app.get("/api/discovery/providers")
+async def discovery_providers(user: dict = Depends(resolve_current_user)):
+    """Which lookup providers are configured (Google Places, search API)."""
+    return discovery_providers_status()
 
 
 @app.post("/api/discovery/search")
 async def discovery_search(payload: DiscoverPayload,
                             user: dict = Depends(resolve_current_user)):
-    """Real web-search-based discovery. Returns candidates + per-field data.
+    """Detect website / GBP / Instagram / Facebook / LinkedIn / phone / address.
 
-    Nothing persisted — call /api/discovery/confirm to save.
+    Nothing persisted — the user approves fields, then calls /api/discovery/confirm.
     """
-    result = await v2_discover(payload.name, payload.city)
+    if not payload.name.strip():
+        raise HTTPException(HTTP_400_BAD_REQUEST, "Company name is required")
+    result = await v2_discover(payload.name, payload.city, payload.description)
     await audit(user["tenant_id"], "discovery.search", actor_kind="ai",
                 actor_user_id=user["id"],
                 metadata={"name": payload.name[:60], "city": payload.city,
                           "status": result.get("status"),
+                          "found": [f for f, v in result.get("fields", {}).items() if v.get("value")],
                           "candidates": len(result.get("candidates", []))})
     return result
 
@@ -1655,6 +1669,7 @@ async def discovery_search(payload: DiscoverPayload,
 class RefinePayload(BaseModel):
     name: str
     city: Optional[str] = None
+    description: Optional[str] = None
     field: str
     exclude_urls: list[str] = []
     feedback: Optional[str] = None
@@ -1664,7 +1679,8 @@ class RefinePayload(BaseModel):
 async def discovery_refine(payload: RefinePayload,
                            user: dict = Depends(resolve_current_user)):
     return await v2_refine_field(payload.name, payload.city, payload.field,
-                                  payload.exclude_urls, payload.feedback)
+                                  payload.exclude_urls, payload.feedback,
+                                  payload.description)
 
 
 class VerifyUrlPayload(BaseModel):
@@ -1684,6 +1700,7 @@ class ConfirmPayload(BaseModel):
     city: Optional[str] = None
     website_url: Optional[str] = None
     google_business_url: Optional[str] = None
+    google_place_id: Optional[str] = None
     instagram_url: Optional[str] = None
     facebook_url: Optional[str] = None
     linkedin_url: Optional[str] = None
@@ -1696,24 +1713,47 @@ class ConfirmPayload(BaseModel):
     discovery_reasons: dict = {}
     confirmed_fields: list[str] = []
     rejected_urls: list[str] = []
+    start_analysis: bool = True
 
 
 @app.post("/api/discovery/confirm")
 async def discovery_confirm(payload: ConfirmPayload,
                              user: dict = Depends(resolve_current_user)):
-    """Create a Business with confirmed profile data + trigger initial audit."""
+    """Create a Business from the user-approved fields, then start the analysis."""
     from db import Business as BusinessModel, AIMemory
+    import handles as handle_utils
+    if not payload.name.strip():
+        raise HTTPException(HTTP_400_BAD_REQUEST, "Business name required")
     tid = user["tenant_id"]
     now = utcnow()
+
+    # Canonicalise approved handle URLs (strip tracking params, post links, etc.).
+    # Anything that isn't a valid link for its platform is refused, never stored raw.
+    def canon(field: str, url: Optional[str]) -> Optional[str]:
+        if not url or not url.strip():
+            return None
+        n = handle_utils.normalize(field, url)
+        if not n:
+            raise HTTPException(HTTP_400_BAD_REQUEST, f"Invalid {field.replace('_', ' ')} link: {url[:120]}")
+        if field == "google_business":
+            return (n.get("original") if n.get("kind") == "maps_link" else n["url"]) or n["url"]
+        return n["url"]
+
+    import re as _re
+    if payload.google_place_id and not _re.fullmatch(r"[A-Za-z0-9_\-]{10,300}", payload.google_place_id):
+        raise HTTPException(HTTP_400_BAD_REQUEST, "Invalid Google place id")
+
+    gbp_norm = handle_utils.normalize_google_business(payload.google_business_url or "") or {}
     biz = BusinessModel(
         tenant_id=tid,
-        name=payload.name,
+        name=payload.name.strip(),
         category=payload.business_category or "General",
-        website_url=payload.website_url,
-        google_business_url=payload.google_business_url,
-        instagram_url=payload.instagram_url,
-        facebook_url=payload.facebook_url,
-        linkedin_url=payload.linkedin_url,
+        website_url=canon("website", payload.website_url),
+        google_business_url=canon("google_business", payload.google_business_url),
+        google_place_id=payload.google_place_id or gbp_norm.get("place_id"),
+        instagram_url=canon("instagram", payload.instagram_url),
+        facebook_url=canon("facebook", payload.facebook_url),
+        linkedin_url=canon("linkedin", payload.linkedin_url),
         phone=payload.phone,
         address=payload.address,
         city=payload.city,
@@ -1727,22 +1767,86 @@ async def discovery_confirm(payload: ConfirmPayload,
         confirmed_fields=payload.confirmed_fields or list(payload.discovery_confidence.keys()),
         rejected_urls=payload.rejected_urls or [],
     )
-    if payload.instagram_url:
-        biz.instagram_username = payload.instagram_url.rstrip("/").split("/")[-1]
+    if biz.instagram_url:
+        biz.instagram_username = (handle_utils.normalize_instagram(biz.instagram_url) or {}).get(
+            "handle") or biz.instagram_url.rstrip("/").split("/")[-1]
     await db.businesses.insert_one(biz.to_mongo())
-    # Seed a minimal AI memory shell for AI Manager
+
+    # Keep the legacy profile collection in sync — audit / SEO / WhatsApp read it.
+    await db.business_profiles.update_one(
+        {"business_id": biz.id},
+        {"$set": {"business_id": biz.id, "tenant_id": tid,
+                  "website": biz.website_url, "phone": biz.phone, "address": biz.address,
+                  "description": biz.business_description, "instagram": biz.instagram_url,
+                  "facebook": biz.facebook_url, "linkedin": biz.linkedin_url,
+                  "google_business": biz.google_business_url, "logo_url": biz.logo_url,
+                  "provenance": {"source": "discovery_v3", "confirmed_fields": biz.confirmed_fields},
+                  "updated_at": now.isoformat()}},
+        upsert=True,
+    )
+    if biz.address:
+        await db.locations.insert_one(Location(
+            tenant_id=tid, business_id=biz.id, name="Main Location",
+            address=biz.address, phone=biz.phone or "").to_mongo())
     mem = AIMemory(
         tenant_id=tid, business_id=biz.id,
         brand_voice="friendly, warm, concise",
+        phone_numbers=[biz.phone] if biz.phone else [],
+        keywords=[k for k in (payload.business_category, payload.city) if k],
         approved_claims=[], forbidden_phrases=[],
-        signature=f"— The {payload.name} team",
+        signature=f"— The {biz.name} team",
     )
     await db.ai_memories.insert_one(mem.to_mongo())
+    if not await db.autonomy.find_one({"business_id": biz.id}):
+        await db.autonomy.insert_one(Autonomy(tenant_id=tid, business_id=biz.id).to_mongo())
     await audit(tid, "discovery.confirmed", actor_kind="user",
                 actor_user_id=user["id"], business_id=biz.id,
                 metadata={"name": payload.name[:60],
                           "fields_confirmed": len(payload.confirmed_fields)})
-    return {"business": biz.to_mongo()}
+    analysis = None
+    if payload.start_analysis:
+        analysis = await presence_svc.start_analysis(tid, biz.id, triggered_by="onboarding",
+                                                     run_audit_after=True)
+    business_doc = biz.to_mongo()
+    business_doc.pop("_id", None)
+    return {"business": business_doc,
+            "analysis": {"id": analysis["id"], "status": analysis["status"]} if analysis else None}
+
+
+# ---- Presence analysis (per-handle + AI) -----------------------------------
+
+class PresenceRunPayload(BaseModel):
+    run_audit: bool = False
+
+
+@app.post("/api/businesses/{business_id}/presence/analyse")
+async def presence_analyse(business_id: str, payload: Optional[PresenceRunPayload] = None,
+                           user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    doc = await presence_svc.start_analysis(
+        user["tenant_id"], business_id, triggered_by="user",
+        run_audit_after=bool(payload and payload.run_audit))
+    await audit(user["tenant_id"], "presence.analysis.started", actor_kind="user",
+                actor_user_id=user["id"], business_id=business_id,
+                metadata={"analysis_id": doc["id"]})
+    return {"analysis": doc}
+
+
+@app.get("/api/businesses/{business_id}/presence/latest")
+async def presence_latest(business_id: str, user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    return {"analysis": await presence_svc.latest_analysis(user["tenant_id"], business_id),
+            "providers": discovery_providers_status()}
+
+
+@app.get("/api/businesses/{business_id}/presence/analyses/{analysis_id}")
+async def presence_get(business_id: str, analysis_id: str,
+                       user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    doc = await presence_svc.get_analysis(user["tenant_id"], analysis_id)
+    if not doc or doc.get("business_id") != business_id:
+        raise HTTPException(HTTP_404_NOT_FOUND, "Analysis not found")
+    return {"analysis": doc}
 
 
 # ---- Company Profile page ------------------------------------------------
