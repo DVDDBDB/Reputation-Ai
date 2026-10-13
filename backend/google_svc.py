@@ -15,7 +15,7 @@ import hashlib
 import logging
 import os
 import secrets
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 from urllib.parse import urlencode
 
@@ -105,7 +105,7 @@ async def create_auth_url(tenant_id: str, business_id: str, provider: str,
     await db.google_oauth_states.insert_one({
         "state_hash": _hash(state), "tenant_id": tenant_id, "business_id": business_id,
         "provider": provider, "redirect_uri": redirect_uri, "user_id": user_id,
-        "expires_at": (utcnow() + timedelta(minutes=STATE_TTL_MIN)).isoformat()})
+        "expires_at": utcnow() + timedelta(minutes=STATE_TTL_MIN)})  # TTL index cleans up
     params = {
         "client_id": GOOGLE_OAUTH_CLIENT_ID,
         "redirect_uri": redirect_uri,
@@ -126,7 +126,12 @@ async def consume_state(tenant_id: str, business_id: str, state: str) -> Optiona
     rec = await db.google_oauth_states.find_one_and_delete({"state_hash": _hash(state)})
     if not rec or rec.get("tenant_id") != tenant_id or rec.get("business_id") != business_id:
         return None
-    if (rec.get("expires_at") or "") < utcnow().isoformat():
+    exp = rec.get("expires_at")
+    if isinstance(exp, str):
+        exp = datetime.fromisoformat(exp)
+    if isinstance(exp, datetime) and exp.tzinfo is None:
+        exp = exp.replace(tzinfo=timezone.utc)  # Mongo returns naive UTC
+    if not isinstance(exp, datetime) or exp < utcnow():
         return None
     return rec
 
@@ -178,8 +183,11 @@ async def exchange_code(tenant_id: str, business_id: str, provider: str,
                                         "created_at": now.isoformat()}},
         upsert=True,
     )
-    # Immediately verify + populate account label
-    await verify_connection(tenant_id, business_id, provider)
+    # Verify straight away (also fills the site / property list). If Google
+    # refuses — e.g. the API isn't enabled — say so instead of claiming success.
+    check = await verify_connection(tenant_id, business_id, provider)
+    if not check.get("ok"):
+        return {"ok": False, "error": check.get("error") or "verification_failed"}
     return {"ok": True}
 
 

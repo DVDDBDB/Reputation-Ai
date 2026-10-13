@@ -1,5 +1,6 @@
-import React from "react";
-import { Link } from "react-router-dom";
+import React, { useEffect, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import api from "@/lib/api";
 import SiteLayout from "@/marketing/SiteLayout";
 import { BRAND } from "@/lib/brand";
 
@@ -72,9 +73,12 @@ export function Privacy() {
 
             <h2>Meta platform data</h2>
             <p>
-                Data from Instagram and WhatsApp is used only to provide the features you turned on for your own business. It
-                is not shared with other customers and is deleted when you disconnect the account or ask us to delete it — see{" "}
-                <Link to="/data-deletion">Data deletion</Link>.
+                Data from Instagram and WhatsApp is used only to provide the features you turned on for your own business and
+                is not shared with other customers. Disconnecting an account deletes its access token straight away; comments
+                and messages already stored stay in your account until you ask us to delete them — see{" "}
+                <Link to="/data-deletion">Data deletion</Link>. If you remove the app from Instagram, Meta tells us and we
+                delete the access token; if you also ask Meta to delete your data, we delete that account's stored comments
+                and events automatically.
             </p>
 
             <h2>Sharing</h2>
@@ -164,20 +168,45 @@ export function Terms() {
     );
 }
 
+function DeletionStatus({ code }) {
+    const [state, setState] = useState(null);
+    useEffect(() => {
+        api.dataDeletionStatus(code)
+            .then(setState)
+            .catch(() => setState({ status: "not_found" }));
+    }, [code]);
+    if (!state) return null;
+    return (
+        <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4" data-testid="deletion-status">
+            <div className="label-eyebrow">Deletion request {code}</div>
+            <div className="mt-1 text-slate-100">
+                {state.status === "completed"
+                    ? `Completed${state.completed_at ? ` on ${new Date(state.completed_at).toLocaleDateString()}` : ""} — the Instagram account's data has been deleted.`
+                    : "We couldn't find this confirmation code. Check the link, or email us."}
+            </div>
+        </div>
+    );
+}
+
 export function DataDeletion() {
+    const [params] = useSearchParams();
+    const code = (params.get("code") || "").slice(0, 64);
     return (
         <Page title="Data deletion" testid="data-deletion-page">
+            {code && <DeletionStatus code={code} />}
             <p>You can remove the data {BRAND.name} holds about you or your business at any time.</p>
 
             <h2>Disconnect an account</h2>
             <ul>
-                <li><strong>Instagram</strong> — Settings → Integrations → Instagram → Disconnect. The access token is deleted immediately and no new comments are collected.</li>
-                <li><strong>WhatsApp Business</strong> — Settings → Integrations → WhatsApp → Disconnect. Stored credentials are deleted immediately.</li>
+                <li><strong>Instagram</strong> — Settings → Integrations → Instagram → Disconnect. The access token is deleted immediately and no new comments are collected. Comments already stored stay until you ask us to delete them.</li>
+                <li><strong>WhatsApp Business</strong> — Settings → Integrations → WhatsApp → Disconnect. The access token and app secret are deleted immediately. Message history stays until you ask us to delete it.</li>
                 <li><strong>Google Search Console / Analytics</strong> — SEO &amp; Visibility → Disconnect. Tokens are deleted immediately. You can also remove access from your Google account's security settings.</li>
             </ul>
             <p>
                 You can also remove {BRAND.name} from Instagram directly: Instagram → Settings → Website permissions → Apps and
-                websites. When Meta tells us you've removed the app, we delete the access token.
+                websites. When Meta tells us you've removed the app, we delete the access token; when Meta sends a data deletion
+                request, we delete the account, its stored comments and webhook events, and give Meta a confirmation code you
+                can check below.
             </p>
 
             <h2>Delete everything</h2>

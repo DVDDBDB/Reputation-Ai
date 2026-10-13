@@ -41,7 +41,7 @@ export const FEATURES = [
         key: "reviews",
         icon: "Star",
         title: "Review replies in your voice",
-        body: "Drafts replies that follow your tone, your approved claims and your reply protocol. Medical, legal and refund-sensitive replies always come to you first.",
+        body: "Drafts replies that follow your tone, your approved claims and your reply protocol. Anything touching legal threats, injuries, medical or privacy issues always comes to you first.",
     },
     {
         key: "comments",
@@ -153,7 +153,7 @@ export const FAQ = [
     },
     {
         q: "Will anything be posted without my say-so?",
-        a: "No. Every reply and fix starts in Approval mode and waits in your approvals inbox. You can switch individual areas to Autopilot, and sensitive topics — medical, legal, refunds — still come to you.",
+        a: "Review replies, comment replies and fixes start in Approval mode and wait in your approvals inbox. On WhatsApp, simple questions about hours, location and services are answered automatically by default; prices, bookings and complaints wait for you, and you can change any of these. Legal threats, injuries, medical and privacy issues are always routed to a person.",
     },
     {
         q: "How does it find my profiles?",

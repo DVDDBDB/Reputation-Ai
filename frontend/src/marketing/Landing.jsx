@@ -250,7 +250,7 @@ export default function Landing() {
                     {[
                         ["Suggest", "The AI drafts. You copy, edit and post yourself.", "border-sky-500/30 text-sky-200"],
                         ["Approval", "Drafts wait in your approvals inbox. One click to publish, edit or reject.", "border-amber-500/30 text-amber-200"],
-                        ["Autopilot", "Routine items go out on their own. Sensitive ones still come to you.", "border-emerald-500/30 text-emerald-200"],
+                        ["Autopilot", "Routine items go out on their own. Risky ones still come to you.", "border-emerald-500/30 text-emerald-200"],
                     ].map(([t, d, cls]) => (
                         <div key={t} className="surface rounded-2xl p-5">
                             <span className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-semibold ${cls}`}>{t}</span>
@@ -261,9 +261,9 @@ export default function Landing() {
                 <div className="mt-4 surface rounded-2xl p-5 flex items-start gap-3">
                     <ShieldCheck className="h-5 w-5 text-emerald-300 shrink-0 mt-0.5" />
                     <p className="text-sm text-slate-300 leading-relaxed">
-                        A safety override always routes medical, legal and refund topics to a person, replies
-                        are checked against claims you've banned, automatic Instagram moderation hides rather
-                        than deletes, and every action is written to an audit log.
+                        A safety override routes legal threats, injuries, medical and privacy issues to a
+                        person, replies are checked against claims you've banned, automatic Instagram moderation
+                        is opt-in and hides rather than deletes, and every action is written to an audit log.
                     </p>
                 </div>
             </Section>

@@ -570,6 +570,13 @@ function WhatsAppCard({ card, businessId, onChange }) {
                             <div className="text-slate-300">{conn?.meta_quality_rating || "—"}</div>
                         </div>
                     </div>
+                    {conn?.phone_number_id && !conn?.app_secret_set && (
+                        <div className="mt-3 rounded-xl bg-amber-500/[0.06] border border-amber-500/20 p-2.5 text-[11px] text-amber-200"
+                             data-testid="wa-secret-missing">
+                            Incoming WhatsApp messages are refused until the Meta app secret is added
+                            (Update credentials → Meta app secret). It proves messages really come from Meta.
+                        </div>
+                    )}
                     {isError && conn?.verification_error && (
                         <div className="mt-3 rounded-xl bg-rose-500/[0.06] border border-rose-500/20 p-2.5 text-[11px] text-rose-200"
                              data-testid="wa-verification-error">

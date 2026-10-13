@@ -84,7 +84,8 @@ SOCIAL_TEMPLATES = {
 
 
 def _client(ua: Optional[str] = None) -> httpx.AsyncClient:
-    return httpx.AsyncClient(
+    from handles import guarded_client
+    return guarded_client(
         timeout=httpx.Timeout(10.0, connect=6.0),
         follow_redirects=True,
         headers={
@@ -467,7 +468,8 @@ async def fetch_page(url: str) -> dict:
         result["html"] = r.text or ""
         result["ok"] = r.status_code < 400 and len(result["html"]) > 200
     except Exception as exc:
-        result["error"] = str(exc)[:200]
+        result["error"] = ("blocked_internal_address" if "blocked_internal_address" in str(exc)
+                           else str(exc)[:200])
     return result
 
 

@@ -171,7 +171,7 @@ Meta webhooks require a valid public HTTPS certificate.
 | `LLM_GEMINI_API_KEY` | no | `llm_client.py` | Google AI Studio key for `gemini/*` (native mode). Falls back to the LLM key |
 | `WHATSAPP_ENC_SECRET` | recommended | `whatsapp.py` (also used by `google_svc.py`) | Fernet seed for stored WhatsApp/Google tokens. Precedence: this > `EMERGENT_LLM_KEY` > `LLM_API_KEY`. **Never change it after tokens are stored** |
 | `META_WEBHOOK_VERIFY_TOKEN` | for Instagram webhook | `server.py` | Verify token for `GET /api/webhooks/instagram`. Unset means every verification gets 403 |
-| `META_APP_SECRET` | no | `server.py` | When set, enforces `X-Hub-Signature-256` on `POST /api/webhooks/instagram` |
+| `META_APP_SECRET` | **yes** for webhooks | `server.py` | Verifies `X-Hub-Signature-256` on `POST /api/webhooks/instagram`, and on WhatsApp webhooks for businesses that haven't entered their own app secret. Without it (and without a per-business secret) webhook POSTs are refused with 503 |
 | `GOOGLE_OAUTH_CLIENT_ID` | no | `google_svc.py` | Google Search Console / GA4 OAuth |
 | `GOOGLE_OAUTH_CLIENT_SECRET` | no | `google_svc.py` | Google Search Console / GA4 OAuth |
 | `GOOGLE_PLACES_API_KEY` | **strongly recommended** | `presence_providers.py` | Google Places API (New). Detects the Google Business Profile, phone, address, website and category, and powers the GBP analysis (rating, reviews, hours, photos). `GOOGLE_MAPS_API_KEY` is accepted as an alias. See `PRESENCE_DETECTION_SETUP.md` |
@@ -190,7 +190,7 @@ Meta webhooks require a valid public HTTPS certificate.
 
 Present in the preview `.env` but **not read by any code** (safe to omit): `AI_MODEL_PROVIDER`, `CORS_ORIGINS` (CORS uses `allow_origin_regex=".*"` with credentials), `TIGRIS_*`.
 
-**WhatsApp:** there are no WhatsApp env vars. Each business enters its Meta Cloud API credentials (phone number ID, WABA ID, access token, app secret, verify token) in **Settings → Integrations → WhatsApp**. They are stored encrypted server-side with `WHATSAPP_ENC_SECRET`.
+**WhatsApp:** each business enters its Meta Cloud API credentials (phone number ID, WABA ID, access token, **app secret**, verify token) in **Settings → Integrations → WhatsApp**. They are stored encrypted server-side with `WHATSAPP_ENC_SECRET`. Incoming messages must be signed: the webhook uses the business's app secret, or `META_APP_SECRET` if none was entered, and refuses unsigned or wrongly signed requests. **Upgrading an existing live WhatsApp connection:** add the app secret (or set `META_APP_SECRET`) before deploying, or incoming messages will be refused.
 
 **PageSpeed Insights** is called keyless. No variable is needed.
 

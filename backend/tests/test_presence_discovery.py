@@ -609,3 +609,22 @@ def test_api_detect_approve_analyse(monkeypatch):
         h2 = {"Authorization": f"Bearer {r2.json()['session_token']}"}
         r = client.get(f"/api/businesses/{biz['id']}/presence/analyses/{aid}", headers=h2)
         assert r.status_code == 404
+
+
+def test_guarded_client_blocks_redirect_to_internal_address():
+    import httpx
+    from handles import PublicOnlyTransport
+
+    def handler(request):
+        if request.url.host == "93.184.216.34":
+            return httpx.Response(302, headers={"Location": "http://169.254.169.254/latest/meta-data/"})
+        return httpx.Response(200, text="SECRET")
+
+    async def go():
+        transport = PublicOnlyTransport(inner=httpx.MockTransport(handler))
+        async with httpx.AsyncClient(transport=transport, follow_redirects=True) as c:
+            with pytest.raises(httpx.ConnectError):
+                await c.get("http://93.184.216.34/")
+            with pytest.raises(httpx.ConnectError):
+                await c.get("http://127.0.0.1:8080/")
+    run(go())

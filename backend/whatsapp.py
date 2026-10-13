@@ -961,8 +961,10 @@ async def process_incoming_message(
 
 
 async def _send_reply(thread: dict, reply_text: str, analysis: dict,
-                      is_simulated: bool, source_autonomy: str) -> dict:
-    """Send the reply — via Meta if live, else record as simulated."""
+                      is_simulated: bool, source_autonomy: str,
+                      require_delivery: bool = False) -> dict:
+    """Send the reply — via Meta if live, else record as simulated.
+    With require_delivery, a failed live send records nothing and returns an error."""
     conn = await db.wa_connections.find_one(
         {"tenant_id": thread["tenant_id"], "business_id": thread["business_id"]},
         {"_id": 0})
@@ -993,6 +995,8 @@ async def _send_reply(thread: dict, reply_text: str, analysis: dict,
                 delivery_note = f"Meta rejected send: HTTP {r.status_code} — {(r.text or '')[:200]}"
         except Exception as e:
             delivery_note = f"Meta send failed: {e}"
+        if require_delivery and not delivered:
+            return {"error": "send_failed", "delivery_note": delivery_note}
     out_msg = await _insert_message(
         thread, direction="out", author="ai", text=reply_text,
         analysis=analysis, autonomy_action=source_autonomy,
@@ -1049,7 +1053,7 @@ async def send_approved_reply(tenant_id: str, business_id: str, thread_id: str,
         return {"error": "thread_not_found"}
     return await _send_reply(thread, text, {"intent": "approved"},
                              is_simulated=thread.get("is_simulated", True),
-                             source_autonomy="APPROVED")
+                             source_autonomy="APPROVED", require_delivery=True)
 
 
 async def return_to_ai(tenant_id: str, business_id: str, thread_id: str,

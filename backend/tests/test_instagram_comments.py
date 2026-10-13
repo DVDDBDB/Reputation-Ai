@@ -45,6 +45,8 @@ class Graph:
     async def __call__(self, method, path, token, *, params=None, data=None):
         self.calls.append((method, path, dict(params or {}), dict(data or {})))
         assert token == "tok-live"
+        if path == "me":
+            return {"user_id": "17841400000", "id": "app_scoped_1"}
         if path == "me/media":
             return {"data": [
                 {"id": "m1", "caption": "New smile makeover", "permalink": "https://instagram.com/p/m1",
@@ -113,6 +115,8 @@ def test_sync_stores_classifies_and_moderates(env):
     # Hate rule is auto_delete by default, but live comments are only hidden.
     assert rows["c3"]["status"] == "hidden"
     assert not any(c[0] == "DELETE" for c in graph.calls)
+    acct = run(mock.instagram_accounts.find_one({}, {"_id": 0}))
+    assert acct["app_scoped_id"] == "app_scoped_1"  # ids backfilled for older connections
     # A second sync adds nothing new.
     assert run(IC.sync_comments(T, B))["new"] == 0
     assert run(mock.ig_comments.count_documents({})) == 3

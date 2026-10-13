@@ -81,13 +81,16 @@ async def oauth_callback(code, state):
             exchange.raise_for_status()
             long_data = exchange.json()
             access_token = long_data['access_token']
+            # user_id is the professional account ID that webhooks use as entry.id;
+            # id is app-scoped. Keep both so either can be matched later.
             profile = await client.get(f'{GRAPH_URL}/me', params={
-                'fields': 'id,username', 'access_token': access_token})
+                'fields': 'user_id,username,id', 'access_token': access_token})
             profile.raise_for_status()
             account = profile.json()
         except (httpx.HTTPError, KeyError, ValueError) as exc:
             raise HTTPException(502, 'instagram_token_exchange_failed') from exc
-    account_id = str(account.get('id', ''))
+    account_id = str(account.get('user_id') or account.get('id') or '')
+    app_scoped_id = str(account.get('id') or '')
     if not account_id:
         safe_error('instagram_account_missing')
     # Never assign one Instagram identity to another tenant, even during reconnection.
@@ -96,7 +99,8 @@ async def oauth_callback(code, state):
         raise HTTPException(409, 'instagram_account_already_owned_by_another_tenant')
     now = utcnow()
     doc = {'tenant_id': record['tenant_id'], 'business_id': record['business_id'],
-           'account_id': account_id, 'username': account.get('username', ''),
+           'account_id': account_id, 'app_scoped_id': app_scoped_id,
+           'username': account.get('username', ''),
            'token_ciphertext': crypto.encrypt(access_token.encode()).decode(),
            'status': 'connected', 'connected_at': now, 'updated_at': now,
            'expires_at': now + timedelta(seconds=int(long_data.get('expires_in', 5184000))),
@@ -134,7 +138,10 @@ async def ingest_verified_webhook(payload):
         for event in entry.get('messaging', []):
             if isinstance(event, dict):
                 ids.append(str(event.get('recipient', {}).get('id', '')))
-        for account in await db.instagram_accounts.find({'account_id': {'$in': ids}, 'status': 'connected'}).to_list(20):
+        ids = [i for i in ids if i]
+        query = {'$or': [{'account_id': {'$in': ids}}, {'app_scoped_id': {'$in': ids}}],
+                 'status': 'connected'}
+        for account in await db.instagram_accounts.find(query).to_list(20):
             # Store in separate per-tenant inbox, no tokens and no sensitive payload logging.
             digest = hashlib.sha256((account['account_id'] + str(entry)).encode()).hexdigest()
             result = await db.instagram_webhook_events.update_one(
@@ -206,21 +213,27 @@ def parse_signed_request(signed_request):
 
 async def deauthorize(user_id):
     """The person removed the app on Instagram: drop tokens for that account."""
-    rows = await db.instagram_accounts.find({'account_id': str(user_id)}).to_list(50)
+    rows = await db.instagram_accounts.find(_id_query(user_id)).to_list(50)
     for row in rows:
         await disconnect(row['tenant_id'], row['business_id'])
     return len(rows)
 
 
+def _id_query(user_id):
+    uid = str(user_id)
+    return {'$or': [{'account_id': uid}, {'app_scoped_id': uid}]}
+
+
 async def delete_user_data(user_id):
     """Delete everything stored for an Instagram account; returns a confirmation code."""
     uid = str(user_id)
-    rows = await db.instagram_accounts.find({'account_id': uid}).to_list(50)
+    rows = await db.instagram_accounts.find(_id_query(uid)).to_list(50)
     for row in rows:
         await disconnect(row['tenant_id'], row['business_id'])
-    await db.instagram_accounts.delete_many({'account_id': uid})
-    await db.ig_comments.delete_many({'account_id': uid})
-    await db.instagram_webhook_events.delete_many({'account_id': uid})
+    account_ids = list({r['account_id'] for r in rows} | {uid})
+    await db.instagram_accounts.delete_many(_id_query(uid))
+    await db.ig_comments.delete_many({'account_id': {'$in': account_ids}})
+    await db.instagram_webhook_events.delete_many({'account_id': {'$in': account_ids}})
     code = secrets.token_hex(8)
     await db.instagram_deletion_requests.insert_one({
         'code': code, 'account_hash': hashlib.sha256(uid.encode()).hexdigest(),

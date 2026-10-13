@@ -14,7 +14,8 @@ from typing import Any, Optional
 from fastapi import Depends, FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, EmailStr, Field
-from starlette.status import HTTP_400_BAD_REQUEST, HTTP_403_FORBIDDEN, HTTP_404_NOT_FOUND
+from starlette.status import (HTTP_400_BAD_REQUEST, HTTP_403_FORBIDDEN, HTTP_404_NOT_FOUND,
+                              HTTP_409_CONFLICT, HTTP_502_BAD_GATEWAY)
 
 from ai_service import (
     audit,
@@ -513,11 +514,13 @@ async def decide_approval(approval_id: str, payload: ApprovalDecision,
     now = utcnow()
 
     if action == "reject":
-        await db.approvals.update_one(
-            {"id": approval_id},
+        r = await db.approvals.update_one(
+            {"id": approval_id, "tenant_id": user["tenant_id"], "status": "pending"},
             {"$set": {"status": "rejected", "resolved_at": now.isoformat(),
                       "resolver_user_id": user["id"]}},
         )
+        if r.modified_count == 0:
+            raise HTTPException(HTTP_400_BAD_REQUEST, "Already resolved")
         if a["type"] == "review_reply":
             await db.reviews.update_one(
                 {"id": a["subject_id"]},
@@ -555,68 +558,84 @@ async def decide_approval(approval_id: str, payload: ApprovalDecision,
                                     f"Blocked: reply contains prohibited claim '{hit}'")
             payload_data["reply_text"] = reply_text
 
-        if a["type"] == "review_reply":
-            await db.reviews.update_one(
-                {"id": a["subject_id"]},
-                {"$set": {"reply_status": "published",
-                          "reply_draft": payload_data["reply_text"],
-                          "published_reply": payload_data["reply_text"],
-                          "published_at": now.isoformat()}},
-            )
-        elif a["type"] == "comment_reply":
-            res = await ig_connector.reply_comment(a["subject_id"], payload_data["reply_text"])
-            applied_note = res.get("label")
-        elif a["type"] == "whatsapp_reply":
-            res = await wa.send_approved_reply(user["tenant_id"], a["business_id"],
-                                               a["subject_id"], payload_data["reply_text"])
-            if res.get("error"):
-                raise HTTPException(HTTP_400_BAD_REQUEST, "WhatsApp conversation not found")
-            applied_note = res.get("delivery_note")
-        elif a["type"] in ("seo_fix", "aeo_fix"):
-            applied_note = payload_data.get("applied_state") or \
-                "Copy-paste / CMS-ready (no live CMS connection)"
-        elif a["type"] == "profile_fix":
-            applied_note = await apply_profile_fix(user["tenant_id"], a["business_id"], payload_data)
-            payload_data["applied_state"] = applied_note
-
-        # AUDIT FIX: apply the proposed value to the underlying data source
-        # (memory or business record), OR just mark as "copy-paste ready".
-        applied_state = "Successfully Updated"
-        if a["type"] == "audit_fix":
-            target = payload_data.get("fix_target")
-            field = payload_data.get("fix_field")
-            proposed = payload_data.get("proposed_value", "")
-            if target == "memory" and field:
-                await db.ai_memories.update_one(
-                    {"business_id": a["business_id"]},
-                    {"$set": {field: proposed, "updated_at": now.isoformat()}},
+        # Claim the approval atomically so a double click or two teammates
+        # can't publish the same reply twice; release it if anything fails.
+        claimed = await db.approvals.find_one_and_update(
+            {"id": approval_id, "tenant_id": user["tenant_id"], "status": "pending"},
+            {"$set": {"status": "processing", "processing_at": now.isoformat()}})
+        if not claimed:
+            raise HTTPException(HTTP_409_CONFLICT, "This approval is already being handled.")
+        try:
+            if a["type"] == "review_reply":
+                await db.reviews.update_one(
+                    {"id": a["subject_id"]},
+                    {"$set": {"reply_status": "published",
+                              "reply_draft": payload_data["reply_text"],
+                              "published_reply": payload_data["reply_text"],
+                              "published_at": now.isoformat()}},
                 )
-                applied_state = "Successfully Updated"
-            elif target == "business" and field:
-                # Update business or profile record (name/description/category live on business)
-                if field in ("name", "category"):
-                    await db.businesses.update_one(
-                        {"id": a["business_id"]}, {"$set": {field: proposed}})
-                else:
-                    await db.business_profiles.update_one(
+            elif a["type"] == "comment_reply":
+                res = await ig_connector.reply_comment(a["subject_id"], payload_data["reply_text"])
+                applied_note = res.get("label")
+            elif a["type"] == "whatsapp_reply":
+                res = await wa.send_approved_reply(user["tenant_id"], a["business_id"],
+                                                   a["subject_id"], payload_data["reply_text"])
+                if res.get("error") == "send_failed":
+                    raise HTTPException(HTTP_502_BAD_GATEWAY,
+                                        f"WhatsApp didn't accept the message: {res.get('delivery_note')}")
+                if res.get("error"):
+                    raise HTTPException(HTTP_400_BAD_REQUEST, "WhatsApp conversation not found")
+                applied_note = res.get("delivery_note")
+            elif a["type"] in ("seo_fix", "aeo_fix"):
+                applied_note = payload_data.get("applied_state") or \
+                    "Copy-paste / CMS-ready (no live CMS connection)"
+            elif a["type"] == "profile_fix":
+                applied_note = await apply_profile_fix(user["tenant_id"], a["business_id"], payload_data)
+                payload_data["applied_state"] = applied_note
+
+            # AUDIT FIX: apply the proposed value to the underlying data source
+            # (memory or business record), OR just mark as "copy-paste ready".
+            applied_state = "Successfully Updated"
+            if a["type"] == "audit_fix":
+                target = payload_data.get("fix_target")
+                field = payload_data.get("fix_field")
+                proposed = payload_data.get("proposed_value", "")
+                if target == "memory" and field:
+                    await db.ai_memories.update_one(
                         {"business_id": a["business_id"]},
                         {"$set": {field: proposed, "updated_at": now.isoformat()}},
-                        upsert=True,
                     )
-                    # Company Profile / Presence read the business document.
-                    biz_field = {"description": "business_description", "website": "website_url",
-                                 "phone": "phone", "address": "address",
-                                 "instagram": "instagram_url", "facebook": "facebook_url",
-                                 "linkedin": "linkedin_url"}.get(field)
-                    if biz_field and isinstance(proposed, str):
+                    applied_state = "Successfully Updated"
+                elif target == "business" and field:
+                    # Update business or profile record (name/description/category live on business)
+                    if field in ("name", "category"):
                         await db.businesses.update_one(
-                            {"id": a["business_id"], "tenant_id": user["tenant_id"]},
-                            {"$set": {biz_field: proposed}})
-                applied_state = "Successfully Updated"
-            else:
-                # No live connector — honest labelling as copy-paste ready
-                applied_state = "Copy-paste ready — no live connector available"
-            payload_data["applied_state"] = applied_state
+                            {"id": a["business_id"]}, {"$set": {field: proposed}})
+                    else:
+                        await db.business_profiles.update_one(
+                            {"business_id": a["business_id"]},
+                            {"$set": {field: proposed, "updated_at": now.isoformat()}},
+                            upsert=True,
+                        )
+                        # Company Profile / Presence read the business document.
+                        biz_field = {"description": "business_description", "website": "website_url",
+                                     "phone": "phone", "address": "address",
+                                     "instagram": "instagram_url", "facebook": "facebook_url",
+                                     "linkedin": "linkedin_url"}.get(field)
+                        if biz_field and isinstance(proposed, str):
+                            await db.businesses.update_one(
+                                {"id": a["business_id"], "tenant_id": user["tenant_id"]},
+                                {"$set": {biz_field: proposed}})
+                    applied_state = "Successfully Updated"
+                else:
+                    # No live connector — honest labelling as copy-paste ready
+                    applied_state = "Copy-paste ready — no live connector available"
+                payload_data["applied_state"] = applied_state
+
+        except BaseException:
+            await db.approvals.update_one({"id": approval_id, "status": "processing"},
+                                          {"$set": {"status": "pending"}})
+            raise
 
         await db.approvals.update_one(
             {"id": approval_id},
@@ -1233,7 +1252,7 @@ async def act_on_comment(comment_id: str, payload: CommentActionPayload,
     await audit(user["tenant_id"], f"comment.manual.{payload.action}",
                 actor_kind="user", actor_user_id=user["id"],
                 business_id=comment["business_id"],
-                metadata={"comment_id": comment_id, "demo": True})
+                metadata={"comment_id": comment_id, "demo": result.get("demo", True)})
     return result
 
 
@@ -1259,8 +1278,12 @@ async def generate_comment_reply(comment_id: str,
         return {"status": "skipped", "reason": "AI declined to reply"}
 
     autonomy_mode = autonomy_doc.get("review_replies", "APPROVAL")
-    # AUTOPILOT allowed only when both the class rule = autopilot AND business autonomy = AUTOPILOT
-    autopilot_ok = (reply_policy == "autopilot" and autonomy_mode == "AUTOPILOT")
+    # AUTOPILOT allowed only when both the class rule = autopilot AND business autonomy = AUTOPILOT,
+    # and the safety override finds nothing (risky topics, banned claims) in comment or reply.
+    risky, risk_reasons = detect_risk(f"{comment.get('text', '')}\n{reply_text}")
+    banned = contains_prohibited(reply_text, memory.get("prohibited_claims", []))
+    autopilot_ok = (reply_policy == "autopilot" and autonomy_mode == "AUTOPILOT"
+                    and not risky and not banned)
 
     if not autopilot_ok:
         appr = Approval(
@@ -1271,7 +1294,9 @@ async def generate_comment_reply(comment_id: str,
                               "author": comment["author"],
                               "text": comment["text"],
                               "classification": comment.get("classification")},
-            reason=f"Instagram comment ({comment.get('classification')}) — approval required.",
+            reason=(f"Safety override: {', '.join(risk_reasons)}" if risky else
+                    f"Reply mentions a banned claim: {banned}" if banned else
+                    f"Instagram comment ({comment.get('classification')}) — approval required."),
         )
         await db.approvals.insert_one(appr.to_mongo())
         await db.ig_comments.update_one(
@@ -1287,7 +1312,7 @@ async def generate_comment_reply(comment_id: str,
     result = await ig_connector.reply_comment(comment_id, reply_text)
     await audit(user["tenant_id"], "comment.reply.autopublished", actor_kind="ai",
                 actor_user_id=user["id"], business_id=biz["id"], autonomy_mode="AUTOPILOT",
-                metadata={"comment_id": comment_id, "demo": True})
+                metadata={"comment_id": comment_id, "demo": result.get("demo", True)})
     return {"status": "published", "reply_text": reply_text,
             "demo_label": result.get("label")}
 
@@ -1371,7 +1396,6 @@ async def update_comment_mod(business_id: str, patch: CommentModUpdate,
     update: dict = {"rules": merged, "updated_at": now}
     if patch.live_auto is not None:
         update["live_auto"] = bool(patch.live_auto)
-    live_auto = update.get("live_auto", bool(existing.get("live_auto")))
     await db.comment_moderation.update_one(
         {"business_id": business_id, "tenant_id": user["tenant_id"]},
         {"$set": update},
@@ -1387,8 +1411,8 @@ async def update_comment_mod(business_id: str, patch: CommentModUpdate,
              "classification": klass, "status": {"$in": [None, "visible"]}},
             {"_id": 0}).to_list(500)
         for c in pending:
-            if c.get("source") == "instagram" and not live_auto:
-                continue  # real comments are only moderated automatically when opted in
+            if c.get("source") == "instagram":
+                continue  # real comments: rules apply only to new ones, and only when opted in
             try:
                 r = await apply_moderation_rule(c, {"rules": merged}, user["tenant_id"],
                                                 business_id, user["id"])
@@ -2184,6 +2208,17 @@ async def instagram_deauthorize(request: Request):
     payload = await _signed_request(request)
     await instagram_live.deauthorize(payload["user_id"])
     return {"status": "ok"}
+
+
+@app.get("/api/instagram/data-deletion/status")
+async def instagram_data_deletion_status(code: str = ""):
+    doc = await db.instagram_deletion_requests.find_one(
+        {"code": code[:64]}, {"_id": 0, "status": 1, "completed_at": 1}) if code else None
+    if not doc:
+        raise HTTPException(HTTP_404_NOT_FOUND, "Unknown confirmation code")
+    done = doc.get("completed_at")
+    return {"status": doc.get("status"),
+            "completed_at": done.isoformat() if hasattr(done, "isoformat") else done}
 
 
 @app.post("/api/instagram/data-deletion")

@@ -621,3 +621,39 @@ async def is_public_url(url: str) -> bool:
     except Exception:
         return True
     return all(_ip_is_public(info[4][0]) for info in infos)
+
+
+class PublicOnlyTransport:
+    """httpx transport that re-checks every request — including each redirect
+    hop — so a public URL can't bounce the server onto an internal address."""
+
+    def __init__(self, inner=None, **kw):
+        import httpx
+        self._inner = inner or httpx.AsyncHTTPTransport(**kw)
+
+    async def handle_async_request(self, request):
+        import httpx
+        if not await is_public_url(str(request.url)):
+            raise httpx.ConnectError("blocked_internal_address", request=request)
+        return await self._inner.handle_async_request(request)
+
+    async def aclose(self):
+        await self._inner.aclose()
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        await self.aclose()
+
+
+def guarded_client(**kwargs):
+    """AsyncClient for fetching user-supplied URLs (websites, profiles).
+    Proxies from the environment still apply, behind the same guard."""
+    import urllib.request
+
+    import httpx
+    proxies = urllib.request.getproxies()
+    mounts = {f"{scheme}://": PublicOnlyTransport(proxy=proxies.get(scheme))
+              for scheme in ("http", "https")}
+    return httpx.AsyncClient(transport=PublicOnlyTransport(), mounts=mounts, **kwargs)

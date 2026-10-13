@@ -16,6 +16,7 @@ Permissions: instagram_business_basic, instagram_business_manage_comments.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from datetime import datetime, timedelta, timezone
@@ -24,6 +25,7 @@ from typing import Optional
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError
 
 from db import IgComment, db, utcnow
 
@@ -75,7 +77,29 @@ async def live_account(tenant_id: str, business_id: str) -> Optional[dict]:
         log.warning("instagram token could not be decrypted for %s", business_id)
         return None
     await _maybe_refresh(acct)
+    if "app_scoped_id" not in acct:
+        await _backfill_ids(acct)
     return acct
+
+
+async def _backfill_ids(acct: dict) -> None:
+    """Accounts connected before v2 stored the app-scoped id only; webhooks use
+    the professional account id (user_id). Look it up once and store both."""
+    try:
+        me = await _call("GET", "me", acct["token"], params={"fields": "user_id,id"})
+    except HTTPException:
+        return
+    user_id, scoped = str(me.get("user_id") or ""), str(me.get("id") or "")
+    if not user_id:
+        return
+    await db.instagram_accounts.update_one(
+        {"tenant_id": acct["tenant_id"], "business_id": acct["business_id"],
+         "account_id": acct["account_id"]},
+        {"$set": {"account_id": user_id, "app_scoped_id": scoped, "updated_at": utcnow()}})
+    await db.ig_comments.update_many(
+        {"tenant_id": acct["tenant_id"], "business_id": acct["business_id"],
+         "account_id": acct["account_id"]}, {"$set": {"account_id": user_id}})
+    acct["account_id"], acct["app_scoped_id"] = user_id, scoped
 
 
 def _graph_error(resp: httpx.Response) -> HTTPException:
@@ -154,7 +178,10 @@ async def _upsert_comment(acct: dict, *, ig_id: str, text: str, username: str,
     ).to_mongo()
     doc.update({"source": "instagram", "ig_comment_id": ig_id,
                 "account_id": acct["account_id"], "permalink": permalink})
-    await db.ig_comments.insert_one(doc)
+    try:
+        await db.ig_comments.insert_one(doc)
+    except DuplicateKeyError:
+        return False  # a webhook and a sync stored it at the same moment
     if not hidden:
         mod = await db.comment_moderation.find_one({"business_id": business_id}, {"_id": 0})
         if mod and mod.get("live_auto"):  # opt-in: Comments → "Apply rules automatically"
@@ -173,22 +200,30 @@ async def sync_comments(tenant_id: str, business_id: str,
     media = await _call("GET", "me/media", acct["token"], params={
         "fields": "id,caption,permalink,timestamp,comments_count", "limit": media_limit})
     posts = [m for m in media.get("data") or [] if isinstance(m, dict) and m.get("id")]
-    total = new = 0
+    items = []
     for post in posts:
         if not post.get("comments_count"):
             continue
         data = await _call("GET", f"{post['id']}/comments", acct["token"], params={
             "fields": "id,text,timestamp,username,from,hidden", "limit": per_media})
         for c in data.get("data") or []:
-            if not isinstance(c, dict) or not c.get("id"):
-                continue
-            total += 1
+            if isinstance(c, dict) and c.get("id"):
+                items.append((post, c))
+
+    # Classify a few at a time so a first sync of many comments stays quick.
+    gate = asyncio.Semaphore(5)
+
+    async def store(post, c):
+        async with gate:
             username = c.get("username") or (c.get("from") or {}).get("username") or ""
-            new += await _upsert_comment(
+            return await _upsert_comment(
                 acct, ig_id=str(c["id"]), text=str(c.get("text") or ""), username=username,
                 timestamp=c.get("timestamp"), media_id=post["id"],
                 caption=post.get("caption") or "", permalink=post.get("permalink"),
                 hidden=bool(c.get("hidden")))
+
+    results = await asyncio.gather(*(store(p, c) for p, c in items))
+    total, new = len(items), sum(1 for r in results if r)
     now = utcnow().isoformat()
     await db.connections.update_one(
         {"tenant_id": tenant_id, "business_id": business_id, "provider": "instagram"},
@@ -203,7 +238,8 @@ async def ingest_webhook_comment(acct: dict, value: dict) -> bool:
         return False
     # Ignore the business's own replies echoing back.
     sender = value.get("from") or {}
-    if str(sender.get("id", "")) == str(acct.get("account_id")):
+    own_ids = {str(acct.get("account_id") or ""), str(acct.get("app_scoped_id") or "")} - {""}
+    if str(sender.get("id", "")) in own_ids:
         return False
     full = await live_account(acct["tenant_id"], acct["business_id"]) or acct
     return await _upsert_comment(

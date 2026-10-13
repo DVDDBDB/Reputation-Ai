@@ -579,6 +579,14 @@ async def ensure_indexes() -> None:
     await db.review_protocols.create_index("business_id", unique=True)
     await db.ig_comments.create_index([("tenant_id", 1), ("business_id", 1), ("created_at", -1)])
     await db.comment_moderation.create_index("business_id", unique=True)
+    # One row per real Instagram comment, even when a webhook and a sync race.
+    await db.ig_comments.create_index(
+        [("tenant_id", 1), ("business_id", 1), ("ig_comment_id", 1)], unique=True,
+        partialFilterExpression={"ig_comment_id": {"$type": "string"}})
+    await db.google_oauth_states.create_index("expires_at", expireAfterSeconds=0)
+    await db.google_oauth_states.create_index("state_hash", unique=True)
+    await db.instagram_accounts.create_index("app_scoped_id")
+    await db.instagram_deletion_requests.create_index("code", unique=True)
     await db.instagram_oauth_states.create_index("expires_at", expireAfterSeconds=0)
     await db.instagram_oauth_states.create_index("state_hash", unique=True)
     await db.instagram_accounts.create_index([("account_id", 1), ("status", 1)])

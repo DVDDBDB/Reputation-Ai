@@ -164,8 +164,13 @@ export default function Comments() {
         };
         setMod({ ...mod, rules: newRules });
         try {
-            await api.updateCommentModeration(currentBusiness.id, newRules);
-            toast.success(`${klass} → ${key}: ${value}`);
+            const r = await api.updateCommentModeration(currentBusiness.id, newRules);
+            toast.success(
+                r?.applied_to_existing
+                    ? `${klass} → ${key}: ${value} · applied to ${r.applied_to_existing} sample comment${r.applied_to_existing === 1 ? "" : "s"}`
+                    : `${klass} → ${key}: ${value}`,
+            );
+            if (r?.applied_to_existing) load();
         } catch {
             toast.error("Update failed.");
         }

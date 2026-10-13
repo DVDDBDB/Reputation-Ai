@@ -57,7 +57,8 @@ def _extract_json(text: str) -> Any:
 # ---------------------------------------------------------------------------
 
 def _client() -> httpx.AsyncClient:
-    return httpx.AsyncClient(
+    from handles import guarded_client  # re-checks every hop, incl. redirects + sitemaps
+    return guarded_client(
         timeout=httpx.Timeout(12.0, connect=6.0),
         follow_redirects=True,
         headers={"User-Agent": UA,
