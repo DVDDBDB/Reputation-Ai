@@ -45,6 +45,42 @@ def _chat(session_id: str, system: str) -> LlmChat:
                    system_message=system)
 
 
+def _safe_score(v) -> int:
+    try:
+        return max(0, min(100, int(float(v))))
+    except (TypeError, ValueError):
+        return 40
+
+
+ISSUE_TEXT_FIELDS = ("title", "what_good", "what_missing", "what_incorrect", "why_matters",
+                     "recommended_correction", "current_value", "fix_field")
+
+
+def _clean_issue(issue, section: str, status: str):
+    """Coerce one AI-produced issue into a valid AuditIssue payload (or drop it)."""
+    if not isinstance(issue, dict):
+        return None
+    out = {k: v for k, v in issue.items() if v is not None}
+    for k in ISSUE_TEXT_FIELDS:
+        if k in out and not isinstance(out[k], str):
+            out[k] = str(out[k])
+    if not out.get("title"):
+        return None
+    if out.get("severity") not in ("low", "medium", "high", "critical"):
+        out["severity"] = "medium"
+    if out.get("fix_target") not in ("memory", "business", "copy_paste"):
+        out["fix_target"] = "copy_paste"
+    # Only fields the app knows how to write may be targeted by an auto-fix.
+    allowed = {"memory": {"brand_voice", "tone", "review_response_style"},
+               "business": {"description", "phone", "address", "website", "name", "category"}}
+    if out["fix_target"] in allowed and out.get("fix_field") not in allowed[out["fix_target"]]:
+        out["fix_target"] = "copy_paste"
+    out["ai_fixable"] = bool(out.get("ai_fixable"))
+    out["section"] = section
+    out.setdefault("status", status)
+    return out
+
+
 def _status_from_score(s: int) -> str:
     if s >= 75:
         return "Good"
@@ -250,8 +286,10 @@ async def run_audit(tenant_id: str, business_id: str) -> dict:
                        ("google_business", "google_business_url")):
         if not profile.get(pkey) and business.get(bkey):
             profile[pkey] = business[bkey]
+    # Finished analyses, or the one currently running its final audit step.
     presence = await db.presence_analyses.find_one(
-        {"tenant_id": tenant_id, "business_id": business_id, "status": "done"},
+        {"tenant_id": tenant_id, "business_id": business_id,
+         "$or": [{"status": "done"}, {"status": "running", "stage": "audit"}]},
         {"_id": 0, "platforms": 1, "consistency": 1}, sort=[("created_at", -1)])
     if presence:
         profile["presence_facts"] = {
@@ -278,15 +316,18 @@ async def run_audit(tenant_id: str, business_id: str) -> dict:
 
     for sec in ("seo", "gbp", "gmaps", "aeo", "geo", "ai_search",
                 "instagram", "facebook", "linkedin", "reviews", "content"):
-        sec_data = ai_sections.get(sec, {"score": 40, "status": "Needs Improvement", "issues": []})
-        section_scores[sec] = {
-            "score": int(sec_data.get("score", 40)),
-            "status": sec_data.get("status", _status_from_score(int(sec_data.get("score", 40)))),
-        }
-        for issue in sec_data.get("issues", []) or []:
-            issue["section"] = sec
-            issue.setdefault("status", section_scores[sec]["status"])
-            all_issues.append(AuditIssue(**issue).to_mongo())
+        sec_data = ai_sections.get(sec) if isinstance(ai_sections, dict) else None
+        if not isinstance(sec_data, dict):
+            sec_data = {"score": 40, "status": "Needs Improvement", "issues": []}
+        score = _safe_score(sec_data.get("score"))
+        status = sec_data.get("status")
+        if status not in ("Good", "Needs Improvement", "Critical"):
+            status = _status_from_score(score)
+        section_scores[sec] = {"score": score, "status": status}
+        for issue in sec_data.get("issues") or []:
+            clean = _clean_issue(issue, sec, status)
+            if clean:
+                all_issues.append(AuditIssue(**clean).to_mongo())
 
     overall = int(sum(s["score"] for s in section_scores.values()) / len(section_scores))
     action_plan = _build_action_plan(all_issues)

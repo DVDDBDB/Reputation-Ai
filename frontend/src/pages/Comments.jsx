@@ -10,6 +10,9 @@ import {
     Filter,
     MessageSquare,
     Info,
+    RefreshCw,
+    ExternalLink,
+    Instagram,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -58,18 +61,25 @@ export default function Comments() {
     const [loading, setLoading] = useState(true);
     const [filterClass, setFilterClass] = useState("all");
     const [busy, setBusy] = useState(null);
+    const [igConn, setIgConn] = useState(null);
+    const [syncing, setSyncing] = useState(false);
+    const [confirmDelete, setConfirmDelete] = useState(null);
+
+    const live = igConn?.status === "connected" && igConn?.mode === "live";
 
     const load = async () => {
         if (!currentBusiness) return;
         setLoading(true);
         try {
             const params = filterClass !== "all" ? { classification: filterClass } : {};
-            const [{ comments: c }, { moderation: m }] = await Promise.all([
+            const [{ comments: c }, { moderation: m }, ints] = await Promise.all([
                 api.igComments(currentBusiness.id, params),
                 api.commentModeration(currentBusiness.id),
+                api.integrations(currentBusiness.id).catch(() => null),
             ]);
             setComments(c || []);
             setMod(m);
+            setIgConn((ints?.integrations || []).find((i) => i.provider === "instagram") || null);
         } catch {
             toast.error("Couldn't load comments.");
         } finally {
@@ -88,7 +98,7 @@ export default function Comments() {
             if (r.status === "pending_approval")
                 toast.success("Reply drafted → Approval Inbox.");
             else if (r.status === "published")
-                toast.success("Auto-published (demo).");
+                toast.success(r.demo_label || "Reply published.");
             else toast.info(r.reason || "Skipped.");
             load();
         } catch {
@@ -100,14 +110,50 @@ export default function Comments() {
 
     const doAction = async (id, action) => {
         setBusy(`${action}-${id}`);
+        setConfirmDelete(null);
         try {
             const r = await api.commentAction(id, action);
-            toast.success(r.label || `${action} applied (demo).`);
+            toast.success(r.label || `${action} applied.`);
             load();
-        } catch {
-            toast.error("Action failed.");
+        } catch (e) {
+            const d = e?.response?.data?.detail;
+            toast.error(typeof d === "string" ? d : "Action failed.");
         } finally {
             setBusy(null);
+        }
+    };
+
+    const toggleLiveAuto = async (on) => {
+        setMod((m) => ({ ...m, live_auto: on }));
+        try {
+            const r = await api.setLiveAutoModeration(currentBusiness.id, on);
+            setMod(r.moderation);
+            toast.success(on ? "Rules now apply to new Instagram comments." : "Automatic moderation off.");
+        } catch {
+            setMod((m) => ({ ...m, live_auto: !on }));
+            toast.error("Update failed.");
+        }
+    };
+
+    const syncNow = async () => {
+        setSyncing(true);
+        try {
+            const r = await api.syncIntegration(currentBusiness.id, "instagram");
+            toast.success(
+                r.new
+                    ? `${r.new} new comment${r.new === 1 ? "" : "s"} from Instagram.`
+                    : "Instagram is up to date.",
+            );
+            load();
+        } catch (e) {
+            const d = e?.response?.data?.detail;
+            toast.error(
+                d === "instagram_token_expired"
+                    ? "Instagram login expired — reconnect it in Settings → Integrations."
+                    : typeof d === "string" ? d : "Sync failed.",
+            );
+        } finally {
+            setSyncing(false);
         }
     };
 
@@ -127,18 +173,59 @@ export default function Comments() {
 
     return (
         <div className="space-y-6 fade-in" data-testid="comments-panel">
-            <div className="rounded-xl bg-white/[0.02] border border-white/5 p-3 text-xs text-slate-400 flex items-start gap-2">
-                <Info className="h-3.5 w-3.5 mt-0.5 text-cyan-400 shrink-0" />
-                <span>
-                    Demo Instagram connector — 30 seeded comments. Hide/Delete
-                    actions are labelled{" "}
-                    <span className="mono text-slate-200">
-                        Demo action — real enforcement requires a live Instagram
-                        connection
+            {live ? (
+                <div
+                    className="rounded-xl bg-emerald-500/5 border border-emerald-500/20 p-3 text-xs text-slate-300 flex items-center gap-3 flex-wrap"
+                    data-testid="comments-live-banner"
+                >
+                    <Instagram className="h-4 w-4 text-emerald-300 shrink-0" />
+                    <span className="flex-1 min-w-[220px]">
+                        Connected to{" "}
+                        <span className="font-semibold text-slate-100">
+                            @{igConn.account_name}
+                        </span>
+                        . New comments arrive automatically; replies, hides and deletes on
+                        comments marked <span className="text-emerald-300">Live</span> happen on
+                        Instagram.
+                        {igConn.last_sync_at && (
+                            <span className="text-slate-500">
+                                {" "}Last sync {new Date(igConn.last_sync_at).toLocaleString()}.
+                            </span>
+                        )}
                     </span>
-                    .
-                </span>
-            </div>
+                    <Button
+                        size="sm"
+                        onClick={syncNow}
+                        disabled={syncing}
+                        data-testid="comments-sync-button"
+                        className="h-8 bg-emerald-500/15 border border-emerald-500/30 text-emerald-100 hover:bg-emerald-500/25 gap-1.5"
+                    >
+                        {syncing ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
+                        Sync now
+                    </Button>
+                    <label className="w-full flex items-center gap-2 text-[11px] text-slate-400 cursor-pointer select-none">
+                        <input
+                            type="checkbox"
+                            checked={!!mod?.live_auto}
+                            onChange={(e) => toggleLiveAuto(e.target.checked)}
+                            data-testid="comments-live-auto"
+                            className="accent-emerald-500"
+                        />
+                        Apply the rules below automatically to new Instagram comments (automatic
+                        rules hide instead of delete, so they can be undone). Off: comments are only
+                        sorted and you decide.
+                    </label>
+                </div>
+            ) : (
+                <div className="rounded-xl bg-white/[0.02] border border-white/5 p-3 text-xs text-slate-400 flex items-start gap-2">
+                    <Info className="h-3.5 w-3.5 mt-0.5 text-cyan-400 shrink-0" />
+                    <span>
+                        Sample comments — Instagram isn't connected for this business, so
+                        hide, delete and reply only change these samples. Connect Instagram in
+                        Settings → Integrations to moderate your real comments here.
+                    </span>
+                </div>
+            )}
 
             {/* Moderation rules */}
             <div className="surface rounded-2xl p-5" data-testid="comment-moderation-panel">
@@ -231,11 +318,17 @@ export default function Comments() {
                             className="surface rounded-2xl p-4"
                         >
                             <div className="flex items-start gap-3">
-                                <img
-                                    src={c.author_avatar}
-                                    alt=""
-                                    className="h-8 w-8 rounded-full object-cover border border-white/10 shrink-0"
-                                />
+                                {c.author_avatar ? (
+                                    <img
+                                        src={c.author_avatar}
+                                        alt=""
+                                        className="h-8 w-8 rounded-full object-cover border border-white/10 shrink-0"
+                                    />
+                                ) : (
+                                    <div className="h-8 w-8 rounded-full border border-white/10 bg-white/5 shrink-0 flex items-center justify-center text-[11px] font-semibold text-slate-300 uppercase">
+                                        {(c.author || "?").slice(0, 1)}
+                                    </div>
+                                )}
                                 <div className="flex-1 min-w-0">
                                     <div className="flex items-center gap-2 flex-wrap">
                                         <span className="text-sm font-semibold text-slate-100">
@@ -251,6 +344,29 @@ export default function Comments() {
                                         <span className="text-[11px] text-slate-500 mono uppercase">
                                             {c.sentiment}
                                         </span>
+                                        {c.source === "instagram" ? (
+                                            <Badge
+                                                variant="outline"
+                                                className="border-emerald-500/30 text-emerald-300"
+                                            >
+                                                Live
+                                            </Badge>
+                                        ) : (
+                                            <span className="text-[10px] mono uppercase tracking-wider text-slate-600">
+                                                sample
+                                            </span>
+                                        )}
+                                        {c.permalink && (
+                                            <a
+                                                href={c.permalink}
+                                                target="_blank"
+                                                rel="noreferrer"
+                                                className="text-slate-500 hover:text-slate-300"
+                                                title="Open the post on Instagram"
+                                            >
+                                                <ExternalLink className="h-3 w-3" />
+                                            </a>
+                                        )}
                                         {c.status !== "visible" && (
                                             <Badge
                                                 className="bg-rose-500/15 border border-rose-500/30 text-rose-200"
@@ -314,15 +430,26 @@ export default function Comments() {
                                             testid={`comment-hide-${c.id}`}
                                             onClick={() => doAction(c.id, "hide")}
                                             disabled={busy === `hide-${c.id}`}
-                                            title="Hide (demo)"
+                                            title={c.source === "instagram" ? "Hide on Instagram" : "Hide (sample)"}
                                         >
                                             <EyeOff className="h-3 w-3" />
                                         </IconBtn>
                                         <IconBtn
                                             testid={`comment-delete-${c.id}`}
-                                            onClick={() => doAction(c.id, "delete")}
+                                            onClick={() =>
+                                                c.source === "instagram" && confirmDelete !== c.id
+                                                    ? setConfirmDelete(c.id)
+                                                    : doAction(c.id, "delete")
+                                            }
                                             disabled={busy === `delete-${c.id}`}
-                                            title="Delete (demo)"
+                                            danger={confirmDelete === c.id}
+                                            title={
+                                                c.source !== "instagram"
+                                                    ? "Delete (sample)"
+                                                    : confirmDelete === c.id
+                                                      ? "Click again to delete on Instagram — this can't be undone"
+                                                      : "Delete on Instagram"
+                                            }
                                         >
                                             <Trash2 className="h-3 w-3" />
                                         </IconBtn>
@@ -337,12 +464,20 @@ export default function Comments() {
     );
 }
 
-function IconBtn({ children, ...props }) {
+function IconBtn({ children, testid, danger, ...props }) {
     return (
         <button
+            type="button"
             {...props}
-            data-testid={props.testid}
-            className="h-8 w-8 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-slate-300 flex items-center justify-center disabled:opacity-40"
-        />
+            aria-label={props.title}
+            data-testid={testid}
+            className={`h-8 w-8 rounded-lg border flex items-center justify-center disabled:opacity-40 ${
+                danger
+                    ? "border-rose-500/50 bg-rose-500/20 text-rose-100"
+                    : "border-white/10 bg-white/5 hover:bg-white/10 text-slate-300"
+            }`}
+        >
+            {children}
+        </button>
     );
 }

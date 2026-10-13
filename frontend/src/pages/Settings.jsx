@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useApp } from "@/lib/store";
 import api from "@/lib/api";
 import {
@@ -46,10 +47,35 @@ export default function Settings() {
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
     const [integrations, setIntegrations] = useState(null);
+    const [params, setParams] = useSearchParams();
+    const [tab, setTab] = useState(params.get("tab") || "autonomy");
+    const loadedFor = useRef(null);
 
+    // Coming back from Instagram login (see /api/instagram/oauth/callback).
+    useEffect(() => {
+        const ig = params.get("instagram");
+        if (!ig) return;
+        const reason = params.get("reason") || "";
+        if (ig === "connected") toast.success("Instagram connected.");
+        else if (ig === "cancelled") toast.info("Instagram connection cancelled.");
+        else toast.error(`Instagram connection failed${reason ? `: ${reason.replaceAll("_", " ")}` : "."}`);
+        setTab("integrations");
+        setParams({}, { replace: true });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+    // Links such as the header's mode badge (/settings?tab=autonomy) switch tabs in place.
+    const tabParam = params.get("tab");
+    useEffect(() => {
+        if (tabParam && !params.get("instagram")) setTab(tabParam);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [tabParam]);
+
+    // First load shows a spinner; refreshes after an action keep the page (and tab) in place.
     const load = async () => {
         if (!currentBusiness) return;
-        setLoading(true);
+        const firstLoad = loadedFor.current !== currentBusiness.id;
+        if (firstLoad) setLoading(true);
         try {
             const [{ autonomy: a }, ints] = await Promise.all([
                 api.autonomy(currentBusiness.id),
@@ -59,6 +85,7 @@ export default function Settings() {
             setMemory(m);
             setAutonomy(a);
             setIntegrations(ints.integrations || []);
+            loadedFor.current = currentBusiness.id;
         } catch {
             toast.error("Couldn't load settings.");
         } finally {
@@ -98,6 +125,7 @@ export default function Settings() {
                 [field]: value,
             });
             setAutonomy(a);
+            window.dispatchEvent(new CustomEvent("autonomy-changed", { detail: a }));
             toast.success(`${field.replaceAll("_", " ")} → ${value}`);
         } catch {
             toast.error("Update failed.");
@@ -119,7 +147,7 @@ export default function Settings() {
                     AI Memory, Autonomy &amp; Integrations
                 </h1>
             </div>
-            <Tabs defaultValue="autonomy" className="w-full">
+            <Tabs value={tab} onValueChange={setTab} className="w-full">
                 <TabsList className="bg-white/[0.03] border border-white/10">
                     <TabsTrigger value="autonomy" data-testid="settings-tab-autonomy">
                         Autonomy
@@ -144,7 +172,7 @@ export default function Settings() {
                     ].map((row) => (
                         <div
                             key={row.k}
-                            className="surface rounded-2xl p-5 flex items-center justify-between gap-4"
+                            className="surface rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
                         >
                             <div className="flex-1">
                                 <div className="flex items-center gap-2">
@@ -302,15 +330,29 @@ function IntegrationCard({ card, businessId, onChange }) {
                 window.location.assign(result.authorization_url);
                 return;
             }
-            toast.success(card.provider === "instagram" ? `${card.label} · ${kind}` : `${card.label} · ${kind} (demo)`);
+            if (result?.status === "synced") {
+                toast.success(`${card.label} synced — ${result.new} new comment${result.new === 1 ? "" : "s"}.`);
+            } else {
+                toast.success(isLive ? `${card.label} · ${kind}` : `${card.label} · ${kind} (demo)`);
+            }
             onChange?.();
-        } catch {
-            toast.error(`${kind} failed`);
+        } catch (e) {
+            const detail = e?.response?.data?.detail;
+            const friendly = {
+                instagram_oauth_not_configured:
+                    "Instagram login isn't set up on the server yet (INSTAGRAM_APP_ID, INSTAGRAM_APP_SECRET, INSTAGRAM_REDIRECT_URI, TOKEN_ENCRYPTION_KEY).",
+                instagram_redirect_requires_https: "INSTAGRAM_REDIRECT_URI must start with https://.",
+                invalid_token_encryption_key: "TOKEN_ENCRYPTION_KEY on the server isn't a valid Fernet key.",
+                instagram_token_expired: "Instagram login expired — click Reconnect.",
+                instagram_not_connected: "Instagram isn't connected — click Reconnect.",
+            }[detail];
+            toast.error(friendly || (typeof detail === "string" ? detail : `${kind} failed`));
         } finally {
             setBusy(null);
         }
     };
     const isConnected = card.status === "connected";
+    const isLive = card.mode === "live";
     return (
         <div
             data-testid={`integration-card-${card.provider}`}
@@ -331,9 +373,9 @@ function IntegrationCard({ card, businessId, onChange }) {
                                 : "border-white/10 text-slate-400"
                         }
                     >
-                        {isConnected ? (card.provider === "instagram" && card.mode === "live" ? "Connected · Live" : "Connected · Demo") : "Not connected"}
+                        {isConnected ? (isLive ? "Connected · Live" : "Connected · Demo") : "Not connected"}
                     </Badge>
-                    {isConnected && (
+                    {isConnected && !isLive && (
                         <Badge className="bg-amber-500/15 border border-amber-500/30 text-amber-200 text-[10px]">
                             {card.label_hint || "Demo connection"}
                         </Badge>
@@ -376,6 +418,7 @@ function IntegrationCard({ card, businessId, onChange }) {
                     </Button>
                 ) : (
                     <>
+                        {(!isLive || card.provider === "instagram") && (
                         <Button
                             size="sm"
                             variant="outline"
@@ -387,6 +430,7 @@ function IntegrationCard({ card, businessId, onChange }) {
                             {busy === "sync" ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
                             Sync now
                         </Button>
+                        )}
                         <Button
                             size="sm"
                             variant="outline"
@@ -426,6 +470,7 @@ function WhatsAppCard({ card, businessId, onChange }) {
         business_account_id: "",
         access_token: "",
         display_number: "",
+        app_secret: "",
     });
 
     const load = async () => {
@@ -445,7 +490,7 @@ function WhatsAppCard({ card, businessId, onChange }) {
             setConn(r.connection);
             toast.success("Credentials saved (encrypted).");
             setShowForm(false);
-            setForm({ ...form, access_token: "" });
+            setForm({ ...form, access_token: "", app_secret: "" });
             onChange?.();
         } catch (e) {
             toast.error(e?.response?.data?.detail || "Save failed.");
@@ -477,7 +522,7 @@ function WhatsAppCard({ card, businessId, onChange }) {
 
     const isConnected = conn?.status === "connected";
     const isError = conn?.status === "error";
-    const backend = process.env.REACT_APP_BACKEND_URL || "";
+    const backend = process.env.REACT_APP_BACKEND_URL || window.location.origin;
     const webhookUrl = `${backend}/api/webhooks/whatsapp/${businessId}`;
 
     return (
@@ -591,6 +636,15 @@ function WhatsAppCard({ card, businessId, onChange }) {
                                 onChange={(e) => setForm({ ...form, display_number: e.target.value })}
                                 placeholder="+1 415 555 0110"
                                 className="mt-1 bg-white/[0.03] border-white/10 text-slate-100" />
+                        </div>
+                        <div className="md:col-span-2">
+                            <Label className="text-xs text-slate-400">
+                                Meta app secret {conn?.app_secret_set ? "(set — leave blank to keep)" : "(needed to accept live webhooks)"}
+                            </Label>
+                            <Input data-testid="wa-input-app-secret" type="password" value={form.app_secret}
+                                onChange={(e) => setForm({ ...form, app_secret: e.target.value })}
+                                placeholder="From Meta App Dashboard → App settings → Basic"
+                                className="mt-1 bg-white/[0.03] border-white/10 text-slate-100 font-mono" />
                         </div>
                         <div>
                             <Label className="text-xs text-slate-400">Webhook URL (paste this into Meta)</Label>

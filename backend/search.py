@@ -455,6 +455,10 @@ async def fetch_page(url: str) -> dict:
         url = "https://" + url
     result = {"ok": False, "status": 0, "url": url, "final_url": url,
               "html": "", "error": None}
+    from handles import is_public_url
+    if not await is_public_url(url):
+        result["error"] = "blocked_internal_address"
+        return result
     try:
         async with _client() as c:
             r = await c.get(url)
@@ -589,6 +593,9 @@ def parse_page(html: str, base_url: str) -> dict:
 async def probe_url(url: str) -> dict:
     if not url.startswith(("http://", "https://")):
         url = "https://" + url
+    from handles import is_public_url
+    if not await is_public_url(url):
+        return {"ok": False, "status": 0, "final_url": url, "error": "blocked_internal_address"}
     try:
         async with _client() as c:
             try:

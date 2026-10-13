@@ -2,10 +2,13 @@
 
 External API operations must be validated with a real Meta app before production rollout.
 """
+import base64
 import hashlib
+import hmac
+import json
 import os
 import secrets
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 
 import httpx
@@ -58,7 +61,10 @@ async def oauth_callback(code, state):
         safe_error('invalid_oauth_response')
     record = await db.instagram_oauth_states.find_one_and_delete(
         {'state_hash': hashlib.sha256(state.encode()).hexdigest()})
-    if not record or record['expires_at'] < utcnow():
+    expires = record.get('expires_at') if record else None
+    if isinstance(expires, datetime) and expires.tzinfo is None:
+        expires = expires.replace(tzinfo=timezone.utc)  # Mongo returns naive UTC
+    if not record or not expires or expires < utcnow():
         safe_error('invalid_or_expired_oauth_state')
     app_id, app_secret, redirect, crypto = settings()
     async with httpx.AsyncClient(timeout=15) as client:
@@ -117,7 +123,9 @@ async def disconnect(tenant_id, business_id):
 
 
 async def ingest_verified_webhook(payload):
-    """Persist matched events without automatic messaging or moderation side effects."""
+    """Persist matched events. New comments are stored and classified; the
+    business's own moderation rules decide whether one is hidden (never
+    deleted automatically) — no message is sent without approval."""
     count = 0
     for entry in payload.get('entry', []):
         if not isinstance(entry, dict):
@@ -136,4 +144,85 @@ async def ingest_verified_webhook(payload):
                                  'payload': entry, 'received_at': utcnow(), 'status': 'unprocessed'}},
                 upsert=True)
             count += int(result.upserted_id is not None)
+            if result.upserted_id is not None:
+                await _process_comment_changes(account, entry, digest)
     return count
+
+
+def _comment_changes(entry):
+    """`comments` changes in either payload shape Meta uses."""
+    changes = entry.get('changes')
+    if isinstance(changes, list):
+        return [c.get('value') for c in changes
+                if isinstance(c, dict) and c.get('field') in ('comments', 'live_comments')]
+    if entry.get('field') == 'comments':
+        return [entry.get('value')]
+    return []
+
+
+async def _process_comment_changes(account, entry, digest):
+    import logging
+
+    import instagram_comments
+    stored = 0
+    for value in _comment_changes(entry):
+        try:
+            stored += int(await instagram_comments.ingest_webhook_comment(account, value))
+        except Exception as exc:  # never fail the webhook acknowledgement
+            logging.getLogger('locallift.instagram').warning('comment webhook not stored: %s', exc)
+    if stored:
+        await db.instagram_webhook_events.update_one(
+            {'tenant_id': account['tenant_id'], 'business_id': account['business_id'], 'digest': digest},
+            {'$set': {'status': 'processed'}})
+
+
+# ---- Meta deauthorize + data deletion callbacks ----------------------------
+# Meta App Dashboard → Instagram → API setup with Instagram login → Business login settings:
+#   Deauthorize callback URL   {BACKEND}/api/instagram/deauthorize
+#   Data deletion request URL  {BACKEND}/api/instagram/data-deletion
+
+def _b64url(data):
+    return base64.urlsafe_b64decode(data + '=' * (-len(data) % 4))
+
+
+def parse_signed_request(signed_request):
+    """Verify Meta's signed_request (HMAC-SHA256 with the app secret)."""
+    secret = os.getenv('INSTAGRAM_APP_SECRET', '')
+    if not secret or not signed_request or '.' not in signed_request:
+        return None
+    sig_b64, payload_b64 = signed_request.split('.', 1)
+    try:
+        sig = _b64url(sig_b64)
+        payload = json.loads(_b64url(payload_b64))
+    except (ValueError, TypeError):
+        return None
+    expected = hmac.new(secret.encode(), payload_b64.encode(), hashlib.sha256).digest()
+    if not hmac.compare_digest(sig, expected):
+        return None
+    if str(payload.get('algorithm', '')).upper() != 'HMAC-SHA256':
+        return None
+    return payload
+
+
+async def deauthorize(user_id):
+    """The person removed the app on Instagram: drop tokens for that account."""
+    rows = await db.instagram_accounts.find({'account_id': str(user_id)}).to_list(50)
+    for row in rows:
+        await disconnect(row['tenant_id'], row['business_id'])
+    return len(rows)
+
+
+async def delete_user_data(user_id):
+    """Delete everything stored for an Instagram account; returns a confirmation code."""
+    uid = str(user_id)
+    rows = await db.instagram_accounts.find({'account_id': uid}).to_list(50)
+    for row in rows:
+        await disconnect(row['tenant_id'], row['business_id'])
+    await db.instagram_accounts.delete_many({'account_id': uid})
+    await db.ig_comments.delete_many({'account_id': uid})
+    await db.instagram_webhook_events.delete_many({'account_id': uid})
+    code = secrets.token_hex(8)
+    await db.instagram_deletion_requests.insert_one({
+        'code': code, 'account_hash': hashlib.sha256(uid.encode()).hexdigest(),
+        'businesses': len(rows), 'status': 'completed', 'completed_at': utcnow()})
+    return code

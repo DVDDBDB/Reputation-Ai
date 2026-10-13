@@ -6,7 +6,6 @@ import {
     CheckCircle2,
     XCircle,
     Pencil,
-    Star,
     ShieldAlert,
     Inbox,
 } from "lucide-react";
@@ -91,37 +90,60 @@ export default function Approvals() {
     );
 }
 
+// What each approval type edits, and what context to show next to it.
+const TYPES = {
+    review_reply: { label: "Review reply", field: "reply_text", publish: true },
+    comment_reply: { label: "Instagram comment reply", field: "reply_text", publish: true },
+    whatsapp_reply: { label: "WhatsApp reply", field: "reply_text", publish: true },
+    audit_fix: { label: "Audit fix", field: "proposed_value", current: "current_value" },
+    seo_fix: { label: "SEO fix", field: "proposed", current: "current" },
+    aeo_fix: { label: "AEO answer", field: "proposed_answer" },
+    profile_fix: { label: "Profile fix", field: "proposed_value", fallback: "ai_prompt" },
+};
+
+function proposedText(a) {
+    const cfg = TYPES[a.type] || { field: "reply_text" };
+    const p = a.proposed_payload || {};
+    return p[cfg.field] || (cfg.fallback && p[cfg.fallback]) || "";
+}
+
+function Context({ a }) {
+    const p = a.proposed_payload || {};
+    const box = (label, body) => (
+        <div className="rounded-xl bg-white/[0.02] border border-white/5 p-3 text-xs text-slate-400">
+            <span className="mono uppercase text-[10px] tracking-widest text-slate-500 block mb-1">{label}</span>
+            <div className="text-slate-200 whitespace-pre-wrap break-words">{body}</div>
+        </div>
+    );
+    if (a.type === "comment_reply") return box(`Original comment · @${p.author || "unknown"}`, p.text);
+    if (a.type === "whatsapp_reply")
+        return box(`Customer message · ${p.customer_phone || ""}${p.language ? ` · ${p.language}` : ""}`, p.incoming_text);
+    if (a.type === "seo_fix")
+        return box(`Issue${p.sample_url ? ` · ${p.sample_url}` : ""}`, p.issue_title || a.subject_summary);
+    if (a.type === "aeo_fix")
+        return box("Customer question", `${p.question || ""}${p.proposed_heading ? `\nSuggested heading: ${p.proposed_heading}` : ""}`);
+    if (a.type === "profile_fix")
+        return box(`${(p.platform || "").replace("_", " ")} · ${p.item || ""}`, p.draft_source || "AI draft");
+    return null;
+}
+
 function ApprovalItem({ a, onChange }) {
-    const isAuditFix = a.type === "audit_fix";
-    const isCommentReply = a.type === "comment_reply";
-    const initialText = isAuditFix
-        ? a.proposed_payload?.proposed_value || ""
-        : a.proposed_payload?.reply_text || "";
-    const [text, setText] = useState(initialText);
+    const cfg = TYPES[a.type] || { label: a.type.replaceAll("_", " "), field: "reply_text" };
+    const p = a.proposed_payload || {};
+    const [text, setText] = useState(proposedText(a));
     const [busy, setBusy] = useState(false);
 
     useEffect(() => {
-        setText(
-            isAuditFix
-                ? a.proposed_payload?.proposed_value || ""
-                : a.proposed_payload?.reply_text || "",
-        );
-    }, [a, isAuditFix]);
+        setText(proposedText(a));
+    }, [a]);
 
     const decide = async (action) => {
         setBusy(true);
         try {
-            let edited;
-            if (action === "edit") {
-                edited = isAuditFix
-                    ? { ...a.proposed_payload, proposed_value: text }
-                    : { ...a.proposed_payload, reply_text: text };
-            }
+            const edited = action === "edit" ? { ...p, [cfg.field]: text } : undefined;
             const res = await api.decideApproval(a.id, action, edited);
             if (action === "reject") toast.success("Rejected.");
-            else if (isAuditFix)
-                toast.success(res.applied_state || "Applied.");
-            else toast.success("Published.");
+            else toast.success(res.applied_state || (cfg.publish ? "Published." : "Approved."));
             onChange?.();
         } catch (e) {
             toast.error(e?.response?.data?.detail || `Couldn't ${action}.`);
@@ -131,11 +153,20 @@ function ApprovalItem({ a, onChange }) {
     };
 
     const isPending = a.status === "pending";
-    const typeColor = isCommentReply
-        ? "bg-cyan-500/15 border border-cyan-500/30 text-cyan-200"
-        : isAuditFix
-        ? "bg-cyan-500/15 border border-cyan-500/30 text-cyan-200"
-        : "bg-indigo-500/15 border border-indigo-500/30 text-indigo-200";
+    const editable = isPending && !a.is_stale;
+    const typeColor = cfg.publish
+        ? "bg-indigo-500/15 border border-indigo-500/30 text-indigo-200"
+        : "bg-cyan-500/15 border border-cyan-500/30 text-cyan-200";
+    const editor = (
+        <Textarea
+            data-testid={`approval-textarea-${a.id}`}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            rows={a.type === "aeo_fix" || a.type === "profile_fix" ? 7 : 4}
+            disabled={!editable}
+            className="bg-white/[0.02] border-indigo-500/20 text-sm text-slate-100 placeholder:text-slate-500"
+        />
+    );
 
     return (
         <div
@@ -143,18 +174,16 @@ function ApprovalItem({ a, onChange }) {
             className="surface rounded-2xl p-5 space-y-4"
         >
             <div className="flex items-center gap-2 flex-wrap">
-                <Badge className={`${typeColor} capitalize`}>
-                    {a.type.replaceAll("_", " ")}
-                </Badge>
-                <span className="text-sm font-semibold text-slate-100">
+                <Badge className={typeColor}>{cfg.label}</Badge>
+                <span className="text-sm font-semibold text-slate-100 min-w-0 break-words">
                     {a.subject_summary}
                 </span>
-                {isAuditFix && a.proposed_payload?.provenance && (
+                {p.provenance && (
                     <Badge
                         variant="outline"
                         className="border-indigo-500/30 bg-indigo-500/10 text-indigo-200 font-mono text-[10px] uppercase tracking-widest"
                     >
-                        {a.proposed_payload.provenance}
+                        {p.provenance}
                     </Badge>
                 )}
                 {a.is_stale && (
@@ -170,84 +199,64 @@ function ApprovalItem({ a, onChange }) {
                 </Badge>
             </div>
 
-            <div className="rounded-xl bg-amber-500/[0.05] border border-amber-500/20 p-3 text-xs text-amber-200 flex items-start gap-2">
-                <ShieldAlert className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-                <div>{a.reason}</div>
-            </div>
-
-            {isCommentReply && (
-                <div className="rounded-xl bg-white/[0.02] border border-white/5 p-3 text-xs text-slate-400">
-                    <span className="mono uppercase text-[10px] tracking-widest text-slate-500 block mb-1">
-                        Original comment · @{a.proposed_payload?.author}
-                    </span>
-                    <div className="text-slate-200">{a.proposed_payload?.text}</div>
+            {a.reason && (
+                <div className="rounded-xl bg-amber-500/[0.05] border border-amber-500/20 p-3 text-xs text-amber-200 flex items-start gap-2">
+                    <ShieldAlert className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                    <div>{a.reason}</div>
                 </div>
             )}
 
-            {isAuditFix ? (
+            <Context a={a} />
+
+            {cfg.current ? (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    <div>
-                        <div className="label-eyebrow text-slate-500 mb-1">
-                            Current
-                        </div>
+                    <div className="min-w-0">
+                        <div className="label-eyebrow text-slate-500 mb-1">Current</div>
                         <div
                             data-testid={`approval-current-${a.id}`}
-                            className="rounded-xl bg-white/[0.02] border border-white/5 p-3 text-sm text-slate-300 min-h-[80px] whitespace-pre-wrap"
+                            className="rounded-xl bg-white/[0.02] border border-white/5 p-3 text-sm text-slate-300 min-h-[80px] whitespace-pre-wrap break-words"
                         >
-                            {a.proposed_payload?.current_value || "—"}
+                            {p[cfg.current] || "—"}
                         </div>
                     </div>
-                    <div>
-                        <div className="label-eyebrow text-indigo-300 mb-1">
-                            Proposed
-                        </div>
-                        <Textarea
-                            data-testid={`approval-textarea-${a.id}`}
-                            value={text}
-                            onChange={(e) => setText(e.target.value)}
-                            rows={4}
-                            disabled={!isPending || a.is_stale}
-                            className="bg-white/[0.02] border-indigo-500/20 text-sm text-slate-100 placeholder:text-slate-500"
-                        />
+                    <div className="min-w-0">
+                        <div className="label-eyebrow text-indigo-300 mb-1">Proposed</div>
+                        {editor}
                     </div>
                 </div>
             ) : (
-                <Textarea
-                    data-testid={`approval-textarea-${a.id}`}
-                    value={text}
-                    onChange={(e) => setText(e.target.value)}
-                    rows={4}
-                    disabled={!isPending || a.is_stale}
-                    className="bg-white/[0.02] border-white/5 text-sm text-slate-100 placeholder:text-slate-500"
-                />
+                editor
             )}
 
-            {isAuditFix && !isPending && a.proposed_payload?.applied_state && (
+            {!isPending && p.applied_state && (
                 <div className="rounded-xl bg-emerald-500/[0.06] border border-emerald-500/20 p-3 text-xs text-emerald-200">
-                    {a.proposed_payload.applied_state}
+                    {p.applied_state}
                 </div>
             )}
 
-            {isPending && !a.is_stale && (
+            {isPending && (
                 <div className="flex items-center gap-2 flex-wrap">
-                    <Button
-                        onClick={() => decide("approve")}
-                        disabled={busy}
-                        data-testid={`approval-item-approve-button-${a.id}`}
-                        className="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold gap-1.5"
-                    >
-                        <CheckCircle2 className="h-4 w-4" /> Approve
-                    </Button>
-                    <Button
-                        onClick={() => decide("edit")}
-                        disabled={busy}
-                        data-testid={`approval-item-edit-button-${a.id}`}
-                        variant="outline"
-                        className="border-white/10 bg-white/5 hover:bg-white/10 text-slate-100 gap-1.5"
-                    >
-                        <Pencil className="h-4 w-4" />{" "}
-                        {isAuditFix ? "Edit & apply" : "Edit & Publish"}
-                    </Button>
+                    {editable && (
+                        <>
+                            <Button
+                                onClick={() => decide("approve")}
+                                disabled={busy || !text.trim()}
+                                data-testid={`approval-item-approve-button-${a.id}`}
+                                className="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold gap-1.5"
+                            >
+                                <CheckCircle2 className="h-4 w-4" /> {cfg.publish ? "Approve & publish" : "Approve"}
+                            </Button>
+                            <Button
+                                onClick={() => decide("edit")}
+                                disabled={busy || !text.trim()}
+                                data-testid={`approval-item-edit-button-${a.id}`}
+                                variant="outline"
+                                className="border-white/10 bg-white/5 hover:bg-white/10 text-slate-100 gap-1.5"
+                            >
+                                <Pencil className="h-4 w-4" /> {cfg.publish ? "Save edits & publish" : "Save edits & approve"}
+                            </Button>
+                        </>
+                    )}
                     <Button
                         onClick={() => decide("reject")}
                         disabled={busy}
@@ -255,7 +264,7 @@ function ApprovalItem({ a, onChange }) {
                         variant="outline"
                         className="border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-rose-200 gap-1.5"
                     >
-                        <XCircle className="h-4 w-4" /> Reject
+                        <XCircle className="h-4 w-4" /> {a.is_stale ? "Dismiss" : "Reject"}
                     </Button>
                 </div>
             )}

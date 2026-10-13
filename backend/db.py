@@ -373,6 +373,8 @@ class CommentModeration(MongoModel):
         "Sexual-inappropriate": {"reply": "ignore", "moderation": "auto_delete"},
         "Irrelevant-promotion": {"reply": "ignore", "moderation": "auto_hide"},
     })
+    # Apply the rules automatically to comments from a connected Instagram account.
+    live_auto: bool = False
     updated_at: datetime = Field(default_factory=utcnow)
 
 

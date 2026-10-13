@@ -76,6 +76,7 @@ from comments import (
     apply_moderation_rule,
 )
 import instagram_oauth as instagram_live
+import instagram_comments
 from fastapi.responses import RedirectResponse
 from integrations_svc import (
     PROVIDER_MAP,
@@ -119,6 +120,8 @@ from profile import (
     profile_completeness,
     TRISTATE_PLATFORMS,
     PROFILE_FIELDS,
+    draft_profile_fix,
+    apply_profile_fix,
 )
 
 
@@ -520,6 +523,11 @@ async def decide_approval(approval_id: str, payload: ApprovalDecision,
                 {"id": a["subject_id"]},
                 {"$set": {"reply_status": "unreplied", "reply_draft": None}},
             )
+        elif a["type"] == "comment_reply":
+            await db.ig_comments.update_one(
+                {"id": a["subject_id"], "tenant_id": user["tenant_id"]},
+                {"$set": {"reply_status": "none", "reply_draft": None}},
+            )
         await audit(user["tenant_id"], "approval.rejected", actor_kind="user",
                     actor_user_id=user["id"], business_id=a["business_id"],
                     metadata={"approval_id": approval_id})
@@ -530,14 +538,24 @@ async def decide_approval(approval_id: str, payload: ApprovalDecision,
         payload_data = payload.edited_payload or a["proposed_payload"]
         is_edited = bool(payload.edited_payload)
 
+        # Merge edits over the original so partial edits never drop fields.
+        if is_edited and isinstance(a.get("proposed_payload"), dict):
+            payload_data = {**a["proposed_payload"], **payload_data}
+        applied_note: Optional[str] = None
+
         # Validate reply text against prohibited claims BEFORE publish
-        if a["type"] == "review_reply":
+        if a["type"] in ("review_reply", "comment_reply", "whatsapp_reply"):
+            reply_text = (payload_data.get("reply_text") or "").strip()
+            if not reply_text:
+                raise HTTPException(HTTP_400_BAD_REQUEST, "Reply text is empty")
             memory = await db.ai_memories.find_one({"business_id": a["business_id"]}, {"_id": 0}) or {}
-            hit = contains_prohibited(payload_data.get("reply_text", ""),
-                                       memory.get("prohibited_claims", []))
+            hit = contains_prohibited(reply_text, memory.get("prohibited_claims", []))
             if hit:
                 raise HTTPException(HTTP_400_BAD_REQUEST,
                                     f"Blocked: reply contains prohibited claim '{hit}'")
+            payload_data["reply_text"] = reply_text
+
+        if a["type"] == "review_reply":
             await db.reviews.update_one(
                 {"id": a["subject_id"]},
                 {"$set": {"reply_status": "published",
@@ -545,6 +563,21 @@ async def decide_approval(approval_id: str, payload: ApprovalDecision,
                           "published_reply": payload_data["reply_text"],
                           "published_at": now.isoformat()}},
             )
+        elif a["type"] == "comment_reply":
+            res = await ig_connector.reply_comment(a["subject_id"], payload_data["reply_text"])
+            applied_note = res.get("label")
+        elif a["type"] == "whatsapp_reply":
+            res = await wa.send_approved_reply(user["tenant_id"], a["business_id"],
+                                               a["subject_id"], payload_data["reply_text"])
+            if res.get("error"):
+                raise HTTPException(HTTP_400_BAD_REQUEST, "WhatsApp conversation not found")
+            applied_note = res.get("delivery_note")
+        elif a["type"] in ("seo_fix", "aeo_fix"):
+            applied_note = payload_data.get("applied_state") or \
+                "Copy-paste / CMS-ready (no live CMS connection)"
+        elif a["type"] == "profile_fix":
+            applied_note = await apply_profile_fix(user["tenant_id"], a["business_id"], payload_data)
+            payload_data["applied_state"] = applied_note
 
         # AUDIT FIX: apply the proposed value to the underlying data source
         # (memory or business record), OR just mark as "copy-paste ready".
@@ -570,6 +603,15 @@ async def decide_approval(approval_id: str, payload: ApprovalDecision,
                         {"$set": {field: proposed, "updated_at": now.isoformat()}},
                         upsert=True,
                     )
+                    # Company Profile / Presence read the business document.
+                    biz_field = {"description": "business_description", "website": "website_url",
+                                 "phone": "phone", "address": "address",
+                                 "instagram": "instagram_url", "facebook": "facebook_url",
+                                 "linkedin": "linkedin_url"}.get(field)
+                    if biz_field and isinstance(proposed, str):
+                        await db.businesses.update_one(
+                            {"id": a["business_id"], "tenant_id": user["tenant_id"]},
+                            {"$set": {biz_field: proposed}})
                 applied_state = "Successfully Updated"
             else:
                 # No live connector — honest labelling as copy-paste ready
@@ -587,8 +629,9 @@ async def decide_approval(approval_id: str, payload: ApprovalDecision,
                     actor_user_id=user["id"], business_id=a["business_id"],
                     metadata={"approval_id": approval_id, "type": a["type"],
                               "edited": is_edited})
-        return {"status": "published" if a["type"] == "review_reply" else "approved",
-                "applied_state": applied_state if a["type"] == "audit_fix" else None}
+        published = a["type"] in ("review_reply", "comment_reply", "whatsapp_reply")
+        return {"status": "published" if published else "approved",
+                "applied_state": applied_state if a["type"] == "audit_fix" else applied_note}
 
     raise HTTPException(HTTP_400_BAD_REQUEST, "Unknown action")
 
@@ -745,10 +788,12 @@ async def ai_chat(payload: ChatSendPayload, user: dict = Depends(resolve_current
     )
     await db.chat_messages.insert_one(user_msg.to_mongo())
 
+    # Most recent 30 messages, oldest first (the last one is the message just sent).
     history = await db.chat_messages.find(
         {"tenant_id": user["tenant_id"], "business_id": biz["id"], "session_id": session_id},
         {"_id": 0},
-    ).sort("created_at", 1).limit(30).to_list(30)
+    ).sort("created_at", -1).limit(30).to_list(30)
+    history.reverse()
 
     result = await run_chat(
         payload.text,
@@ -775,10 +820,11 @@ async def ai_chat(payload: ChatSendPayload, user: dict = Depends(resolve_current
 async def ai_history(business_id: str, session_id: Optional[str] = None,
                      user: dict = Depends(resolve_current_user)):
     await _get_business_or_403(user["tenant_id"], business_id)
-    q: dict = {"tenant_id": user["tenant_id"], "business_id": business_id}
-    if session_id:
-        q["session_id"] = session_id
-    rows = await db.chat_messages.find(q, {"_id": 0}).sort("created_at", 1).to_list(200)
+    # Default: this user's own conversation for the business (same id /ai/chat uses).
+    q: dict = {"tenant_id": user["tenant_id"], "business_id": business_id,
+               "session_id": session_id or f"chat-{user['id']}-{business_id}"}
+    rows = await db.chat_messages.find(q, {"_id": 0}).sort("created_at", -1).to_list(100)
+    rows.reverse()
     return {"messages": rows}
 
 
@@ -956,6 +1002,7 @@ async def onboarding_confirm(payload: OnboardConfirmPayload,
 @app.post("/api/businesses/{business_id}/audit/run")
 async def audit_run(business_id: str, user: dict = Depends(resolve_current_user)):
     await _get_business_or_403(user["tenant_id"], business_id)
+    await admin_svc.flags_enforce(user["tenant_id"], "audit")
     doc = await run_audit_service(user["tenant_id"], business_id)
     await audit(user["tenant_id"], "audit.run", actor_kind="ai",
                 actor_user_id=user["id"], business_id=business_id,
@@ -1267,6 +1314,9 @@ class CommentModUpdate(BaseModel):
     # Legacy alias support
     reply_mode: Optional[str] = None
     moderation_action: Optional[str] = None
+    # Apply hide/delete/flag rules automatically to comments from a connected
+    # Instagram account. Off by default: live comments are only classified.
+    live_auto: Optional[bool] = None
 
 
 @app.put("/api/businesses/{business_id}/comment-moderation")
@@ -1300,8 +1350,9 @@ async def update_comment_mod(business_id: str, patch: CommentModUpdate,
                 new_cfg["reply"] = cfg["reply_mode"]
             if "moderation_action" in cfg:
                 new_cfg["moderation"] = cfg["moderation_action"]
+            if new_cfg != cur:
+                changed[klass] = new_cfg
             merged[klass] = new_cfg
-            changed[klass] = new_cfg
 
     # Single-class shortcut
     if patch.classification:
@@ -1313,19 +1364,43 @@ async def update_comment_mod(business_id: str, patch: CommentModUpdate,
             new_cfg["reply"] = reply_val
         if mod_val is not None:
             new_cfg["moderation"] = mod_val
+        if new_cfg != cur:
+            changed[patch.classification] = new_cfg
         merged[patch.classification] = new_cfg
-        changed[patch.classification] = new_cfg
 
+    update: dict = {"rules": merged, "updated_at": now}
+    if patch.live_auto is not None:
+        update["live_auto"] = bool(patch.live_auto)
+    live_auto = update.get("live_auto", bool(existing.get("live_auto")))
     await db.comment_moderation.update_one(
         {"business_id": business_id, "tenant_id": user["tenant_id"]},
-        {"$set": {"rules": merged, "updated_at": now}},
+        {"$set": update},
         upsert=True,
     )
+    # Apply new hide/delete/flag rules to comments nobody has acted on yet.
+    applied = failed = 0
+    for klass, cfg in changed.items():
+        if cfg.get("moderation") not in ("auto_hide", "auto_delete", "flag"):
+            continue
+        pending = await db.ig_comments.find(
+            {"tenant_id": user["tenant_id"], "business_id": business_id,
+             "classification": klass, "status": {"$in": [None, "visible"]}},
+            {"_id": 0}).to_list(500)
+        for c in pending:
+            if c.get("source") == "instagram" and not live_auto:
+                continue  # real comments are only moderated automatically when opted in
+            try:
+                r = await apply_moderation_rule(c, {"rules": merged}, user["tenant_id"],
+                                                business_id, user["id"])
+            except HTTPException:
+                failed += 1  # e.g. Instagram refused one action; keep going
+                continue
+            applied += int(bool(r.get("applied")))
     await audit(user["tenant_id"], "comment_moderation.updated", actor_kind="user",
                 actor_user_id=user["id"], business_id=business_id,
                 metadata={"classes_changed": list(changed.keys())})
     mod = await db.comment_moderation.find_one({"business_id": business_id}, {"_id": 0})
-    return {"moderation": mod}
+    return {"moderation": mod, "applied_to_existing": applied, "failed": failed}
 
 
 # ---------- Per-company Integrations ----------
@@ -1383,8 +1458,16 @@ async def integration_disconnect(business_id: str, provider: str,
 async def integration_sync(business_id: str, provider: str,
                            user: dict = Depends(resolve_current_user)):
     await _get_business_or_403(user["tenant_id"], business_id)
-    if provider == "instagram":
-        raise HTTPException(501, "instagram_live_sync_not_implemented")
+    conn = await db.connections.find_one(
+        {"tenant_id": user["tenant_id"], "business_id": business_id, "provider": provider},
+        {"_id": 0, "mode": 1})
+    if provider == "instagram" and (conn or {}).get("mode") == "live":
+        await admin_svc.flags_enforce(user["tenant_id"], "comments")
+        r = await instagram_comments.sync_comments(user["tenant_id"], business_id)
+        await audit(user["tenant_id"], "integration.sync", actor_kind="user",
+                    actor_user_id=user["id"], business_id=business_id,
+                    metadata={"provider": provider, "new": r["new"]})
+        return r
     r = await demo_sync_now(user["tenant_id"], business_id, provider)
     if r.get("error"):
         raise HTTPException(HTTP_400_BAD_REQUEST, r["error"])
@@ -1934,27 +2017,8 @@ async def profile_fix_with_ai(business_id: str, payload: FixWithAIPayload,
     from db import Approval as ApprovalModel
     biz = await _get_business_or_403(user["tenant_id"], business_id)
     now = utcnow()
-    ai_summary = {
-        "seo_description": (
-            f"Draft a 150-160 character SEO meta description for {biz['name']} "
-            f"emphasising local relevance, category, and a warm call-to-action."),
-        "write_description": (
-            f"Draft a 200-word business description for {biz['name']} covering "
-            "what you offer, who it's for, and one unique differentiator."),
-        "add_hours": (
-            "Draft standard opening hours copy for the business (Mon-Fri, "
-            "Sat, Sun) with placeholders for user to fill in."),
-        "add_secondary_category": (
-            f"Propose 2-3 secondary GBP categories for {biz['name']} "
-            f"({biz.get('category')}), each with a one-line rationale."),
-        "request_photos": (
-            "Draft an internal note describing the 10 photo shots to prioritise "
-            "for GBP (exterior, interior x2, team, product/service x3, "
-            "customer moment, before/after, hero)."),
-        "write_bio": (
-            f"Draft a 150-character Instagram bio for {biz['name']} with a "
-            "clear value prop + one emoji + link-in-bio anchor."),
-    }.get(payload.fix_kind, f"Draft an improvement for: {payload.item}")
+    memory = await db.ai_memories.find_one({"business_id": business_id}, {"_id": 0}) or {}
+    draft = await draft_profile_fix(biz, memory, payload.platform, payload.item, payload.fix_kind)
     ap = ApprovalModel(
         tenant_id=user["tenant_id"], business_id=business_id,
         type="profile_fix",
@@ -1963,7 +2027,8 @@ async def profile_fix_with_ai(business_id: str, payload: FixWithAIPayload,
         proposed_payload={"platform": payload.platform, "item": payload.item,
                            "fix_kind": payload.fix_kind,
                            "context": payload.context,
-                           "ai_prompt": ai_summary},
+                           "proposed_value": draft["proposed_value"],
+                           "draft_source": draft["source"]},
         reason=f"AI-drafted profile improvement requires human review",
         status="pending",
     )
@@ -1988,6 +2053,7 @@ class WaCredentialsPayload(BaseModel):
     access_token: str
     display_number: Optional[str] = None
     webhook_url_hint: Optional[str] = None
+    app_secret: Optional[str] = None
 
 
 @app.get("/api/businesses/{business_id}/whatsapp/connection")
@@ -2012,6 +2078,7 @@ async def wa_connection_save(business_id: str, payload: WaCredentialsPayload,
         payload.access_token.strip(),
         (payload.display_number or "").strip() or None,
         webhook_url_hint=(payload.webhook_url_hint or "").strip() or None,
+        app_secret=(payload.app_secret or "").strip() or None,
     )
     await audit(user["tenant_id"], "whatsapp.credentials_saved",
                 actor_kind="user", actor_user_id=user["id"],
@@ -2063,9 +2130,21 @@ async def wa_webhook_verify(business_id: str, request: Request):
 
 @app.post("/api/webhooks/whatsapp/{business_id}")
 async def wa_webhook_event(business_id: str, request: Request):
+    """Meta signs every webhook with the app secret (X-Hub-Signature-256).
+    Unsigned or wrongly signed events are refused; without a secret we fail closed."""
+    import hashlib
+    import hmac
+    raw = await request.body()
+    secret = await wa.webhook_secret(business_id) or os.environ.get("META_APP_SECRET", "")
+    if not secret:
+        raise HTTPException(503, "whatsapp_app_secret_not_configured")
+    sig = request.headers.get("X-Hub-Signature-256", "")
+    digest = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, digest):
+        raise HTTPException(HTTP_403_FORBIDDEN, "invalid signature")
     try:
-        body = await request.json()
-    except Exception:
+        body = json.loads(raw or b"{}")
+    except ValueError:
         body = {}
     r = await wa.handle_webhook_event(business_id, body)
     return r
@@ -2073,10 +2152,46 @@ async def wa_webhook_event(business_id: str, request: Request):
 
 @app.get("/api/instagram/oauth/callback")
 async def instagram_oauth_callback(code: str = "", state: str = "", error: str = ""):
+    from urllib.parse import quote
+    base = (os.environ.get("APP_URL") or "").rstrip("/")
     if error:
-        return RedirectResponse(url="/settings?instagram=cancelled", status_code=303)
-    await instagram_live.oauth_callback(code, state)
-    return RedirectResponse(url="/settings?instagram=connected", status_code=303)
+        return RedirectResponse(url=f"{base}/settings?tab=integrations&instagram=cancelled",
+                                status_code=303)
+    try:
+        await instagram_live.oauth_callback(code, state)
+    except HTTPException as exc:
+        reason = quote(str(exc.detail)[:80])
+        return RedirectResponse(url=f"{base}/settings?tab=integrations&instagram=error&reason={reason}",
+                                status_code=303)
+    except Exception:
+        logger.exception("instagram oauth callback failed")
+        return RedirectResponse(url=f"{base}/settings?tab=integrations&instagram=error&reason=unexpected_error",
+                                status_code=303)
+    return RedirectResponse(url=f"{base}/settings?tab=integrations&instagram=connected",
+                            status_code=303)
+
+
+async def _signed_request(request: Request) -> dict:
+    form = await request.form()
+    payload = instagram_live.parse_signed_request(str(form.get("signed_request", "")))
+    if not payload or not payload.get("user_id"):
+        raise HTTPException(HTTP_400_BAD_REQUEST, "invalid signed_request")
+    return payload
+
+
+@app.post("/api/instagram/deauthorize")
+async def instagram_deauthorize(request: Request):
+    payload = await _signed_request(request)
+    await instagram_live.deauthorize(payload["user_id"])
+    return {"status": "ok"}
+
+
+@app.post("/api/instagram/data-deletion")
+async def instagram_data_deletion(request: Request):
+    payload = await _signed_request(request)
+    code = await instagram_live.delete_user_data(payload["user_id"])
+    base = (os.environ.get("APP_URL") or "").rstrip("/")
+    return {"url": f"{base}/data-deletion?code={code}", "confirmation_code": code}
 
 
 @app.get("/api/businesses/{business_id}/instagram/accounts")
@@ -2333,6 +2448,11 @@ async def seo_scan_start(business_id: str, payload: SeoScanStart,
     if not url:
         raise HTTPException(HTTP_400_BAD_REQUEST,
                              "No website URL configured for this business.")
+    import handles as handle_utils
+    probe_target = url if url.startswith(("http://", "https://")) else f"https://{url}"
+    if not await handle_utils.is_public_url(probe_target):
+        raise HTTPException(HTTP_400_BAD_REQUEST,
+                             "That address isn't a public website, so it can't be scanned.")
     kind = payload.kind if payload.kind in ("quick", "full") else "quick"
     scan_id = await seo.start_scan(user["tenant_id"], business_id, kind, url)
     await audit(user["tenant_id"], "seo.scan_started", actor_kind="ai",
@@ -2447,7 +2567,8 @@ async def google_oauth_url(business_id: str, provider: str, redirect_uri: str,
                             user: dict = Depends(resolve_current_user)):
     await _get_business_or_403(user["tenant_id"], business_id)
     try:
-        url = google_svc.build_auth_url(user["tenant_id"], business_id, provider, redirect_uri)
+        url = await google_svc.create_auth_url(user["tenant_id"], business_id, provider,
+                                               redirect_uri, user.get("id"))
         return {"url": url, "configured": True}
     except ValueError as e:
         if str(e) == "google_oauth_not_configured":
@@ -2460,20 +2581,55 @@ async def google_oauth_url(business_id: str, provider: str, redirect_uri: str,
 
 
 class GoogleExchangeCode(BaseModel):
-    provider: str
     code: str
-    redirect_uri: str
+    state: str
+    # Older clients sent these; the values stored with the state are used instead.
+    provider: Optional[str] = None
+    redirect_uri: Optional[str] = None
 
 
 @app.post("/api/businesses/{business_id}/google/exchange-code")
 async def google_exchange_code(business_id: str, payload: GoogleExchangeCode,
                                 user: dict = Depends(resolve_current_user)):
     await _get_business_or_403(user["tenant_id"], business_id)
+    rec = await google_svc.consume_state(user["tenant_id"], business_id, payload.state)
+    if not rec:
+        raise HTTPException(HTTP_400_BAD_REQUEST,
+                            "This Google sign-in link has expired or was already used. "
+                            "Click Connect again.")
     r = await google_svc.exchange_code(user["tenant_id"], business_id,
-                                         payload.provider, payload.code,
-                                         payload.redirect_uri)
-    return {"result": r,
+                                         rec["provider"], payload.code[:4096],
+                                         rec["redirect_uri"])
+    await audit(user["tenant_id"], "google.connect", actor_kind="user",
+                actor_user_id=user["id"], business_id=business_id,
+                metadata={"provider": rec["provider"], "ok": bool(r.get("ok"))})
+    return {"result": r, "provider": rec["provider"],
             "google": await google_svc.get_status_public(user["tenant_id"], business_id)}
+
+
+@app.get("/api/businesses/{business_id}/google/insights")
+async def google_insights(business_id: str, user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    gsc, ga4 = await asyncio.gather(
+        google_svc.gsc_insights(user["tenant_id"], business_id),
+        google_svc.ga4_insights(user["tenant_id"], business_id))
+    return {"gsc": gsc, "ga4": ga4}
+
+
+class GoogleSelect(BaseModel):
+    value: str
+
+
+@app.put("/api/businesses/{business_id}/google/{provider}/select")
+async def google_select(business_id: str, provider: str, payload: GoogleSelect,
+                        user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    try:
+        google = await google_svc.select_source(user["tenant_id"], business_id,
+                                                provider, payload.value)
+    except ValueError as e:
+        raise HTTPException(HTTP_400_BAD_REQUEST, str(e))
+    return {"google": google}
 
 
 @app.post("/api/businesses/{business_id}/google/{provider}/verify")

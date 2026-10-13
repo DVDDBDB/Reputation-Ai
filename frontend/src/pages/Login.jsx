@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Link } from "react-router-dom";
 import { useApp } from "@/lib/store";
+import BrandMark from "@/components/BrandMark";
 import { Sparkles, ShieldCheck, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,8 +12,15 @@ import { Toaster } from "@/components/ui/sonner";
 // REMINDER: DO NOT HARDCODE THE URL, OR ADD ANY FALLBACKS OR REDIRECT URLS, THIS BREAKS THE AUTH
 export default function Login() {
     const { login } = useApp();
-    const [email, setEmail] = useState("owner@brightsmile.demo");
-    const [password, setPassword] = useState("Demo!2026");
+    const [email, setEmail] = useState("");
+    const [password, setPassword] = useState("");
+    // The demo accounts only exist where seed data was loaded; hide the hint
+    // on a clean production install with REACT_APP_HIDE_DEMO_LOGIN=1.
+    const showDemo = process.env.REACT_APP_HIDE_DEMO_LOGIN !== "1";
+    const fillDemo = () => {
+        setEmail("owner@brightsmile.demo");
+        setPassword("Demo!2026");
+    };
     const [busy, setBusy] = useState(false);
 
     const submit = async (e) => {
@@ -40,20 +48,12 @@ export default function Login() {
             <div className="hidden lg:flex flex-1 relative overflow-hidden bg-gradient-to-br from-[#0B0F19] via-[#0F1226] to-[#111827]">
                 <div className="absolute inset-0 opacity-40 [background-image:radial-gradient(circle_at_20%_20%,rgba(99,102,241,0.35),transparent_40%),radial-gradient(circle_at_80%_80%,rgba(56,189,248,0.25),transparent_45%)]" />
                 <div className="relative flex flex-col justify-between p-14 z-10">
-                    <div className="flex items-center gap-2">
-                        <div className="h-10 w-10 rounded-xl bg-gradient-to-br from-indigo-500 via-cyan-400 to-emerald-400 flex items-center justify-center text-slate-950 font-black text-xl">
-                            L
-                        </div>
-                        <div>
-                            <div className="font-extrabold text-slate-100 text-xl tracking-tight leading-none">
-                                LocalLift
-                            </div>
-                            <div className="label-eyebrow mt-1">AI Marketing Manager</div>
-                        </div>
-                    </div>
+                    <Link to="/">
+                        <BrandMark size="md" />
+                    </Link>
                     <div className="max-w-lg">
                         <div className="label-eyebrow text-indigo-300 mb-3">
-                            Phase 1 · Foundation
+                            For local businesses
                         </div>
                         <h1 className="text-4xl xl:text-5xl font-extrabold text-slate-50 leading-[1.05] tracking-tight">
                             An AI Marketing Manager that <span className="text-indigo-400">detects</span>, <span className="text-cyan-400">analyses</span>,{" "}
@@ -85,17 +85,9 @@ export default function Login() {
 
             <div className="flex-1 flex items-center justify-center px-6 py-12">
                 <div className="w-full max-w-md surface rounded-2xl p-8 fade-in">
-                    <div className="flex items-center gap-2 mb-6 lg:hidden">
-                        <div className="h-10 w-10 rounded-xl bg-gradient-to-br from-indigo-500 via-cyan-400 to-emerald-400 flex items-center justify-center text-slate-950 font-black text-lg">
-                            L
-                        </div>
-                        <div>
-                            <div className="font-extrabold text-slate-100 text-lg leading-none">
-                                LocalLift
-                            </div>
-                            <div className="label-eyebrow mt-1">AI Marketing Manager</div>
-                        </div>
-                    </div>
+                    <Link to="/" className="mb-6 lg:hidden">
+                        <BrandMark size="sm" />
+                    </Link>
                     <h2 className="text-2xl font-bold text-slate-100 tracking-tight">
                         Sign in
                     </h2>
@@ -179,17 +171,25 @@ export default function Login() {
                         </Button>
                     </form>
 
-                    <div className="mt-6 rounded-xl bg-white/[0.02] border border-white/5 p-3 text-[11px] text-slate-500 leading-relaxed">
-                        <div className="flex items-center gap-2 text-slate-400 font-semibold mb-1">
-                            <ShieldCheck className="h-3.5 w-3.5" /> Demo credentials
-                        </div>
-                        <div className="mono">
-                            owner@brightsmile.demo · owner@bistro22.demo
-                            <br />
-                            password:{" "}
-                            <span className="text-slate-300">Demo!2026</span>
-                        </div>
-                    </div>
+                    {showDemo && (
+                        <button
+                            type="button"
+                            onClick={fillDemo}
+                            data-testid="login-use-demo"
+                            className="mt-6 w-full text-left rounded-xl bg-white/[0.02] hover:bg-white/[0.05] border border-white/5 p-3 text-[11px] text-slate-500 leading-relaxed transition-colors"
+                        >
+                            <div className="flex items-center gap-2 text-slate-400 font-semibold mb-1">
+                                <ShieldCheck className="h-3.5 w-3.5" /> Try the demo account
+                            </div>
+                            <div className="mono">
+                                owner@brightsmile.demo · owner@bistro22.demo
+                                <br />
+                                password:{" "}
+                                <span className="text-slate-300">Demo!2026</span>
+                                <span className="text-indigo-300"> — click to fill</span>
+                            </div>
+                        </button>
+                    )}
 
                     <div className="mt-6 text-center text-xs text-slate-400">
                         Don't have an account?{" "}

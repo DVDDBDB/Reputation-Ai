@@ -120,9 +120,20 @@ export default function Onboarding() {
     const { loadBusinesses, businesses } = useApp();
     const nav = useNavigate();
     const [step, setStep] = useState("input"); // input | searching | branch | review | analysing
-    const [name, setName] = useState("");
-    const [city, setCity] = useState("");
+    // The public site's "Check my business" form hands its values over here.
+    const [prefill] = useState(() => {
+        try {
+            return JSON.parse(sessionStorage.getItem("ll_prefill") || "null") || {};
+        } catch {
+            return {};
+        }
+    });
+    const [name, setName] = useState(prefill.name || "");
+    const [city, setCity] = useState(prefill.city || "");
     const [description, setDescription] = useState("");
+    useEffect(() => {
+        sessionStorage.removeItem("ll_prefill");
+    }, []);
     const [providers, setProviders] = useState(null);
     const [result, setResult] = useState(null);
     const [fields, setFields] = useState({});

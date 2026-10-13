@@ -178,7 +178,7 @@ export default function Audit() {
             )}
 
             {/* Overall header */}
-            <div className="flex items-end justify-between gap-4">
+            <div className="flex items-end justify-between gap-4 flex-wrap">
                 <div>
                     <div className="label-eyebrow text-indigo-300">
                         AI Business Audit · {currentBusiness?.name}
@@ -187,7 +187,7 @@ export default function Audit() {
                         Digital health snapshot
                     </h1>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                     <Button
                         variant="outline"
                         onClick={() => runNew(true)}
@@ -265,7 +265,7 @@ export default function Audit() {
                         Every finding below carries the label of the source
                         used to derive it. No external platform has been
                         changed — approved fixes update your AI memory or your
-                        LocalLift profile only, and produce copy-paste content
+                        Reputation AI profile only, and produce copy-paste content
                         where a live connector is not yet available.
                     </div>
                 </div>

@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { NavLink, useLocation, Outlet, useNavigate } from "react-router-dom";
 import { useApp } from "@/lib/store";
 import {
@@ -18,8 +18,12 @@ import {
     Plus,
     Building2,
     Radar,
+    Menu,
+    X,
 } from "lucide-react";
 import CommandBar from "@/components/CommandBar";
+import BrandMark from "@/components/BrandMark";
+import api from "@/lib/api";
 import {
     DropdownMenu,
     DropdownMenuTrigger,
@@ -59,8 +63,42 @@ export default function Layout() {
     } = useApp();
     const loc = useLocation();
     const nav = useNavigate();
+    const [replyMode, setReplyMode] = useState(null);
+    const [navOpen, setNavOpen] = useState(false);
+    // Close the phone menu after navigating.
+    useEffect(() => setNavOpen(false), [loc.pathname]);
+    const [googleLive, setGoogleLive] = useState(false);
+
+    // Header badges reflect the real settings for the selected business.
+    useEffect(() => {
+        if (!currentBusiness?.id) return;
+        let alive = true;
+        api.autonomy(currentBusiness.id)
+            .then((r) => alive && setReplyMode(r?.autonomy?.review_replies || null))
+            .catch(() => alive && setReplyMode(null));
+        api.integrations(currentBusiness.id)
+            .then((r) => {
+                const gbp = (r?.integrations || r?.connections || []).find(
+                    (c) => c.provider === "google_business_profile",
+                );
+                if (alive) setGoogleLive(gbp?.status === "connected" && gbp?.mode === "live");
+            })
+            .catch(() => alive && setGoogleLive(false));
+        const onChange = (e) => setReplyMode(e.detail?.review_replies || null);
+        window.addEventListener("autonomy-changed", onChange);
+        return () => {
+            alive = false;
+            window.removeEventListener("autonomy-changed", onChange);
+        };
+    }, [currentBusiness?.id]);
 
     if (!user) return null;
+    const MODE_BADGE = {
+        SUGGEST: { label: "Suggest mode", cls: "border-sky-500/30 bg-sky-500/10 text-sky-200" },
+        APPROVAL: { label: "Approval mode", cls: "border-amber-500/30 bg-amber-500/10 text-amber-200" },
+        AUTOPILOT: { label: "Autopilot", cls: "border-emerald-500/30 bg-emerald-500/10 text-emerald-200" },
+    };
+    const modeBadge = MODE_BADGE[replyMode];
     const visibleNav = NAV.filter(
         (n) => !n.flag || featureFlags?.[n.flag] !== false,
     );
@@ -73,22 +111,28 @@ export default function Layout() {
 
     return (
         <div className="min-h-screen grain">
-            {/* Sidebar */}
+            {navOpen && (
+                <div
+                    className="fixed inset-0 z-40 bg-black/60 lg:hidden"
+                    onClick={() => setNavOpen(false)}
+                    aria-hidden="true"
+                />
+            )}
+            {/* Sidebar — fixed on desktop, slide-in menu on phones and tablets */}
             <aside
                 data-testid="app-sidebar"
-                className="fixed inset-y-0 left-0 w-64 z-40 border-r border-white/5 bg-[#0B0F19]/95 backdrop-blur-xl flex flex-col justify-between p-4"
+                className={`fixed inset-y-0 left-0 w-64 z-50 border-r border-white/5 bg-[#0B0F19]/95 backdrop-blur-xl flex flex-col justify-between p-4 overflow-y-auto transition-transform lg:translate-x-0 ${navOpen ? "translate-x-0" : "-translate-x-full"}`}
             >
                 <div>
-                    <div className="flex items-center gap-2 px-2 py-3">
-                        <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-indigo-500 via-cyan-400 to-emerald-400 flex items-center justify-center text-slate-950 font-black text-lg">
-                            L
-                        </div>
-                        <div>
-                            <div className="font-extrabold tracking-tight text-slate-100 text-lg leading-none">
-                                LocalLift
-                            </div>
-                            <div className="label-eyebrow mt-1">AI Marketing Manager</div>
-                        </div>
+                    <div className="px-2 py-3 flex items-center justify-between">
+                        <BrandMark />
+                        <button
+                            className="lg:hidden h-8 w-8 flex items-center justify-center text-slate-400"
+                            onClick={() => setNavOpen(false)}
+                            aria-label="Close menu"
+                        >
+                            <X className="h-4 w-4" />
+                        </button>
                     </div>
                     <nav className="mt-6 flex flex-col gap-1">
                         {visibleNav.map((n) => {
@@ -149,9 +193,17 @@ export default function Layout() {
             {/* Top bar */}
             <header
                 data-testid="app-topbar"
-                className="ml-64 sticky top-0 z-30 h-16 border-b border-white/5 bg-[#0B0F19]/85 backdrop-blur-xl px-6 flex items-center justify-between"
+                className="lg:ml-64 sticky top-0 z-30 h-16 border-b border-white/5 bg-[#0B0F19]/85 backdrop-blur-xl px-3 sm:px-6 flex items-center justify-between gap-2"
             >
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+                    <button
+                        className="lg:hidden h-9 w-9 shrink-0 flex items-center justify-center rounded-xl border border-white/10 text-slate-300"
+                        onClick={() => setNavOpen(true)}
+                        aria-label="Open menu"
+                        data-testid="app-menu-toggle"
+                    >
+                        <Menu className="h-4 w-4" />
+                    </button>
                     <DropdownMenu>
                         <DropdownMenuTrigger asChild>
                             <button
@@ -159,7 +211,7 @@ export default function Layout() {
                                 className="flex items-center gap-2 rounded-xl bg-white/[0.03] hover:bg-white/[0.06] border border-white/10 px-3 py-1.5 text-sm text-slate-100 transition-colors"
                             >
                                 <span className="h-2 w-2 rounded-full bg-emerald-400" />
-                                <span className="font-semibold">
+                                <span className="font-semibold truncate max-w-[9rem] sm:max-w-none">
                                     {currentBusiness?.name || "Select business"}
                                 </span>
                                 <ChevronDown className="h-4 w-4 text-slate-400" />
@@ -204,7 +256,7 @@ export default function Layout() {
                         <DropdownMenuTrigger asChild>
                             <button
                                 data-testid="location-switcher-select"
-                                className="flex items-center gap-2 rounded-xl bg-white/[0.03] hover:bg-white/[0.06] border border-white/10 px-3 py-1.5 text-sm text-slate-300 transition-colors"
+                                className="hidden sm:flex items-center gap-2 rounded-xl bg-white/[0.03] hover:bg-white/[0.06] border border-white/10 px-3 py-1.5 text-sm text-slate-300 transition-colors"
                             >
                                 <MapPin className="h-3.5 w-3.5 text-slate-500" />
                                 <span className="text-sm">
@@ -239,19 +291,23 @@ export default function Layout() {
                 </div>
 
                 <div className="flex items-center gap-3">
-                    <Badge
-                        variant="outline"
-                        data-testid="autopilot-status-pill"
-                        className="border-amber-500/30 bg-amber-500/10 text-amber-200 gap-1.5"
-                    >
-                        <ShieldCheck className="h-3 w-3" /> Approval mode
-                    </Badge>
+                    {modeBadge && (
+                        <Badge
+                            variant="outline"
+                            data-testid="autopilot-status-pill"
+                            title="How review replies are handled — change it in Settings"
+                            onClick={() => nav("/settings?tab=autonomy")}
+                            className={`${modeBadge.cls} gap-1.5 cursor-pointer hidden sm:inline-flex`}
+                        >
+                            <ShieldCheck className="h-3 w-3" /> {modeBadge.label}
+                        </Badge>
+                    )}
                     <Badge
                         variant="outline"
                         data-testid="google-sync-status"
-                        className="border-white/10 text-slate-400"
+                        className={`hidden md:inline-flex ${googleLive ? "border-emerald-500/30 text-emerald-200" : "border-white/10 text-slate-400"}`}
                     >
-                        Demo data — Google not connected
+                        {googleLive ? "Google reviews live" : "Sample reviews — Google Business not connected"}
                     </Badge>
                 </div>
             </header>
@@ -259,13 +315,14 @@ export default function Layout() {
             {/* Main */}
             <main
                 data-testid="app-main"
-                className="ml-64 px-8 py-8 pb-40 min-h-[calc(100vh-4rem)]"
+                className="lg:ml-64 px-4 sm:px-8 py-6 sm:py-8 pb-40 min-h-[calc(100vh-4rem)]"
             >
                 <Outlet />
             </main>
 
             {/* Persistent AI command bar (hidden on AI Manager page — replaced by full chat there) */}
-            {!loc.pathname.startsWith("/ai-manager") && <CommandBar />}
+            {featureFlags?.ai_manager !== false &&
+                !loc.pathname.startsWith("/ai-manager") && <CommandBar />}
             <Toaster richColors closeButton position="top-right" />
         </div>
     );

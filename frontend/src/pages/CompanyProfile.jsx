@@ -60,7 +60,7 @@ export default function CompanyProfile() {
         }
     };
 
-    useEffect(() => { load(); }, [currentBusiness?.id]);
+    useEffect(() => { load(); }, [currentBusiness?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
     const saveEdit = async () => {
         try {

@@ -125,7 +125,7 @@ export default function AdminConsole() {
                     </div>
                     <div>
                         <div className="font-extrabold text-slate-100 text-lg leading-none">
-                            LocalLift · Super Admin
+                            Reputation AI · Super Admin
                         </div>
                         <div className="label-eyebrow text-fuchsia-300 mt-1">
                             Metadata-only console — privacy-safe

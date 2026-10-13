@@ -23,27 +23,36 @@ export default function AIManager() {
     const [messages, setMessages] = useState([]);
     const [input, setInput] = useState("");
     const [busy, setBusy] = useState(false);
-    const [sessionId] = useState(() => `ui-${Date.now().toString(36)}`);
+    const [historyLoading, setHistoryLoading] = useState(true);
     const scrollRef = useRef(null);
 
+    // One running conversation per person and business (the command bar
+    // writes to the same one), restored when the page opens or the business changes.
     useEffect(() => {
-        // If CommandBar pre-sent a message, hydrate it.
-        const stashed = sessionStorage.getItem("ll_last_ai");
-        if (stashed) {
-            try {
-                const parsed = JSON.parse(stashed);
-                setMessages([
-                    { role: "user", content: parsed.userText },
-                    {
-                        role: "assistant",
-                        content: parsed.assistant.content,
-                        action_cards: parsed.assistant.action_cards,
-                    },
-                ]);
-                sessionStorage.removeItem("ll_last_ai");
-            } catch {}
-        }
-    }, []);
+        if (!currentBusiness?.id) return;
+        let alive = true;
+        sessionStorage.removeItem("ll_last_ai");
+        setMessages([]);
+        setHistoryLoading(true);
+        api.chatHistory(currentBusiness.id)
+            .then(({ messages: rows }) => {
+                if (!alive) return;
+                setMessages(
+                    (rows || [])
+                        .filter((m) => m.role === "user" || m.role === "assistant")
+                        .map((m) => ({
+                            role: m.role,
+                            content: m.content,
+                            action_cards: m.action_cards,
+                        })),
+                );
+            })
+            .catch(() => {})
+            .finally(() => alive && setHistoryLoading(false));
+        return () => {
+            alive = false;
+        };
+    }, [currentBusiness?.id]);
 
     useEffect(() => {
         if (scrollRef.current)
@@ -56,11 +65,7 @@ export default function AIManager() {
         setInput("");
         setBusy(true);
         try {
-            const { message } = await api.chat(
-                currentBusiness.id,
-                text,
-                sessionId,
-            );
+            const { message } = await api.chat(currentBusiness.id, text);
             setMessages((m) => [
                 ...m,
                 {
@@ -111,7 +116,12 @@ export default function AIManager() {
                 data-testid="ai-manager-chat-scroll"
                 className="surface rounded-2xl flex-1 p-5 overflow-y-auto scroll-invisible space-y-4"
             >
-                {messages.length === 0 && (
+                {historyLoading && messages.length === 0 && (
+                    <div className="text-center py-16 text-slate-500" data-testid="ai-history-loading">
+                        <Loader2 className="h-5 w-5 animate-spin mx-auto" />
+                    </div>
+                )}
+                {!historyLoading && messages.length === 0 && (
                     <div className="text-center py-10">
                         <div className="mx-auto h-14 w-14 rounded-2xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center">
                             <Bot className="h-6 w-6 text-indigo-300" />
@@ -160,7 +170,7 @@ export default function AIManager() {
             <div className="mt-4">
                 <div className="surface glow-indigo rounded-2xl backdrop-blur-xl">
                     <div className="flex items-center gap-3 px-3 py-2.5">
-                        <div className="flex items-center gap-2 pl-1 pr-2">
+                        <div className="hidden sm:flex items-center gap-2 pl-1 pr-2">
                             <span className="relative flex h-2.5 w-2.5">
                                 <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-indigo-500 opacity-60" />
                                 <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-indigo-500" />
@@ -180,7 +190,7 @@ export default function AIManager() {
                                 }
                             }}
                             placeholder="Message the AI Manager…"
-                            className="flex-1 bg-transparent outline-none text-sm text-slate-100 placeholder:text-slate-500 py-2"
+                            className="flex-1 min-w-0 bg-transparent outline-none text-sm text-slate-100 placeholder:text-slate-500 py-2"
                         />
                         <Button
                             data-testid="ai-manager-submit-button"

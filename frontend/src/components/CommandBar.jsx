@@ -42,12 +42,12 @@ export default function CommandBar({ compact = false }) {
             className={`${
                 compact
                     ? "static"
-                    : "fixed bottom-6 left-72 right-8 z-40 max-w-4xl mx-auto"
+                    : "fixed bottom-4 sm:bottom-6 left-3 right-3 sm:left-6 sm:right-6 lg:left-72 lg:right-8 z-30 max-w-4xl mx-auto"
             }`}
         >
             <div className="relative surface glow-indigo rounded-2xl backdrop-blur-xl">
                 <div className="flex items-center gap-3 px-3 py-2.5">
-                    <div className="flex items-center gap-2 pl-1 pr-2">
+                    <div className="hidden sm:flex items-center gap-2 pl-1 pr-2">
                         <span className="relative flex h-2.5 w-2.5">
                             <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-indigo-500 opacity-60" />
                             <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-indigo-500" />
@@ -67,7 +67,7 @@ export default function CommandBar({ compact = false }) {
                                 send();
                             }
                         }}
-                        placeholder="Ask AI anything — 'Why did my rating fall?', 'Reply to today's reviews', 'Draft an apology to Rachel Klein'…"
+                        placeholder="Ask AI anything — 'Why did my rating fall?', 'Reply to today's reviews'…"
                         className="min-h-[36px] max-h-32 resize-none border-none bg-transparent focus-visible:ring-0 text-sm text-slate-100 placeholder:text-slate-500"
                     />
                     <Button
@@ -84,7 +84,7 @@ export default function CommandBar({ compact = false }) {
                         Ask
                     </Button>
                 </div>
-                <div className="flex items-center gap-2 px-4 pb-2 flex-wrap">
+                <div className="hidden sm:flex items-center gap-2 px-4 pb-2 flex-wrap">
                     {[
                         "Why did my rating fall?",
                         "Reply to today's reviews",

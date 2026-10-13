@@ -1,4 +1,4 @@
-# LocalLift AI — Ubuntu 24.04 VPS Deployment Guide
+# Reputation AI — Ubuntu 24.04 VPS Deployment Guide
 
 Stack: FastAPI (Python 3.12, uvicorn) + MongoDB 7 + React (CRA/craco, Node 20) behind nginx.
 The backend uses only public PyPI packages. LLM calls go through `backend/llm_client.py`, which is built on `litellm`.
@@ -179,9 +179,12 @@ Meta webhooks require a valid public HTTPS certificate.
 | `SERPAPI_API_KEY` | no | `presence_providers.py` | Alternative to Serper (used only if `SERPER_API_KEY` is unset) |
 | `BRAVE_SEARCH_API_KEY` | no | `presence_providers.py` | Alternative to Serper/SerpAPI |
 | `DISCOVERY_COUNTRY` | no | `presence_providers.py` | ISO-2 country bias for search + phone formatting, e.g. `IN` |
-| `TOKEN_ENCRYPTION_KEY` | for Instagram OAuth | `instagram_oauth.py`, `presence_analysis.py` | Fernet key for Instagram tokens; also lets the presence analysis read live Instagram metrics for connected accounts |
+| `TOKEN_ENCRYPTION_KEY` | for Instagram OAuth | `instagram_oauth.py`, `instagram_comments.py`, `presence_analysis.py` | Fernet key for Instagram tokens; also lets the presence analysis read live Instagram metrics for connected accounts |
+| `INSTAGRAM_APP_ID` | for Instagram OAuth | `instagram_oauth.py` | Instagram app ID (Instagram API → API setup with Instagram login) |
+| `INSTAGRAM_APP_SECRET` | for Instagram OAuth | `instagram_oauth.py` | Instagram app secret. Also verifies Meta's deauthorize / data-deletion callbacks |
+| `INSTAGRAM_REDIRECT_URI` | for Instagram OAuth | `instagram_oauth.py` | `https://your-domain.com/api/instagram/oauth/callback` (must be https) |
 | `MONITORING_INTERVAL_SECONDS` | no | `monitoring.py` | Background monitoring loop interval. Default `1800` |
-| `APP_URL` | no | `llm_client.py` | Optional `X-App-ID` header sent to `LLM_BASE_URL` gateways (falls back to `REACT_APP_BACKEND_URL` if that is in the process env) |
+| `APP_URL` | **yes** for Instagram | `server.py`, `llm_client.py` | Public site origin, e.g. `https://your-domain.com`. Where the Instagram OAuth callback sends people back to (`/settings?tab=integrations`) and the base of the data-deletion status URL. Also sent as `X-App-ID` to `LLM_BASE_URL` gateways |
 | `EMERGENT_LLM_KEY` | legacy | `llm_client.py`, `whatsapp.py` | Backwards-compat fallback only. Not needed on a VPS |
 | `AI_MODEL_NAME` | legacy | `llm_client.py` | Fallback for `LLM_MODEL` |
 
@@ -196,6 +199,8 @@ Present in the preview `.env` but **not read by any code** (safe to omit): `AI_M
 | Variable | Required | Purpose |
 |---|---|---|
 | `REACT_APP_BACKEND_URL` | **yes** | Public origin, e.g. `https://your-domain.com`. The frontend calls `${REACT_APP_BACKEND_URL}/api/...` |
+| `REACT_APP_CONTACT_EMAIL` | recommended | Contact address shown on the public website, pricing buttons and legal pages. Default `hello@raybotixdigital.online` |
+| `REACT_APP_HIDE_DEMO_LOGIN` | no | Set to `1` to hide the "Try the demo account" button on the sign-in page (do this if the demo accounts don't exist on the server) |
 
 `WDS_SOCKET_PORT` and `ENABLE_HEALTH_CHECK` in the preview `.env` only affect the dev server.
 
@@ -216,7 +221,7 @@ With `LLM_BASE_URL` set, model ids go to the gateway as-is (only a leading `open
 
 | Product | Callback URL | Verify token |
 |---|---|---|
-| Instagram | `https://your-domain.com/api/webhooks/instagram` | value of `META_WEBHOOK_VERIFY_TOKEN` |
+| Instagram (subscribe to the `comments` field) | `https://your-domain.com/api/webhooks/instagram` | value of `META_WEBHOOK_VERIFY_TOKEN` |
 | WhatsApp (per business) | `https://your-domain.com/api/webhooks/whatsapp/{business_id}` | the verify token entered for that business in Settings → WhatsApp |
 
 Quick checks:
@@ -226,8 +231,24 @@ curl -X POST https://your-domain.com/api/webhooks/instagram -H 'Content-Type: ap
 journalctl -u locallift-backend | grep instagram_webhook_event
 ```
 
+Instagram login settings (Instagram API → API setup with Instagram login → Business login settings):
+
+| Field | Value |
+|---|---|
+| OAuth redirect URI | `https://your-domain.com/api/instagram/oauth/callback` |
+| Deauthorize callback URL | `https://your-domain.com/api/instagram/deauthorize` |
+| Data deletion request URL | `https://your-domain.com/api/instagram/data-deletion` |
+
+App settings → Basic: Privacy policy URL `https://your-domain.com/privacy`, Terms of service URL `https://your-domain.com/terms`, User data deletion → instructions URL `https://your-domain.com/data-deletion` (or the callback above).
+
 ## 10. Google OAuth (GSC / GA4)
-In Google Cloud Console, create an OAuth client (Web). Add `https://your-domain.com` to the authorized origins. Register the exact `redirect_uri` your client passes to `GET /api/businesses/{id}/google/oauth-url`. Put the client ID and secret in `.env`.
+In Google Cloud Console:
+1. Enable **Google Search Console API**, **Google Analytics Admin API** and **Google Analytics Data API**.
+2. Create an OAuth client (type *Web application*). Authorized JavaScript origin: `https://your-domain.com`. Authorized redirect URI: **`https://your-domain.com/seo`** (Google sends people back to the SEO page, which finishes the connection).
+3. OAuth consent screen: add the scopes `webmasters.readonly` and `analytics.readonly`, the privacy policy `https://your-domain.com/privacy` and the home page `https://your-domain.com`. Until Google verifies the app, only test users you add can connect.
+4. Put the client ID and secret in `backend/.env` as `GOOGLE_OAUTH_CLIENT_ID` / `GOOGLE_OAUTH_CLIENT_SECRET` and restart.
+
+Each connection stores an encrypted refresh token, so access renews itself. The SEO page then shows the last 28 days of Search Console clicks, impressions and top searches, and GA4 sessions, visitors and traffic sources; pick the site/property from the dropdown if the account has several.
 
 ## 11. Known limitation: "Sign in with Google" (user login)
 The login page's Google button uses Emergent-managed auth (`auth.py` calls `demobackend.emergentagent.com`). On a standalone VPS, use **email + password** login. It is fully self-contained (bcrypt + JWT in Mongo sessions). Hide or replace the Google button if you don't want that dependency.

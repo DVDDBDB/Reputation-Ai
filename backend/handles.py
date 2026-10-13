@@ -587,3 +587,37 @@ def looks_like_login_wall(title: Optional[str], og_title: Optional[str],
     }
     return t in walls.get(platform, ()) or any(
         w == t for w in walls.get(platform, ()))
+
+
+# ---------------------------------------------------------------------------
+# Outbound fetch guard — never fetch private / loopback / link-local hosts
+# ---------------------------------------------------------------------------
+
+def _ip_is_public(ip: str) -> bool:
+    import ipaddress
+    try:
+        addr = ipaddress.ip_address(ip.split("%")[0])
+    except ValueError:
+        return False
+    return not (addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_reserved
+                or addr.is_multicast or addr.is_unspecified)
+
+
+async def is_public_url(url: str) -> bool:
+    """False for URLs pointing at internal addresses. DNS failures count as public
+    (the fetch itself will fail), so only provably-internal targets are refused."""
+    import asyncio
+    import socket
+    p = _parse(url)
+    if not p or p.scheme not in ("http", "https"):
+        return False
+    host = _host(p).strip("[]")
+    if not host or host == "localhost" or host.endswith((".local", ".internal", ".localhost")):
+        return False
+    if re.fullmatch(r"[\d.]+", host) or ":" in host:
+        return _ip_is_public(host)
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except Exception:
+        return True
+    return all(_ip_is_public(info[4][0]) for info in infos)

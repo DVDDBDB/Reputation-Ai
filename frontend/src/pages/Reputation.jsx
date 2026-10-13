@@ -41,7 +41,8 @@ function ratingClass(r) {
 }
 
 export default function Reputation() {
-    const { currentBusiness, currentLocationId } = useApp();
+    const { currentBusiness, currentLocationId, featureFlags } = useApp();
+    const commentsOn = featureFlags?.comments !== false;
     const [reviews, setReviews] = useState([]);
     const [loading, setLoading] = useState(true);
     const [rating, setRating] = useState("all");
@@ -73,11 +74,11 @@ export default function Reputation() {
 
     return (
         <div className="max-w-6xl mx-auto space-y-6 fade-in" data-testid="reputation-page">
-            <div className="flex items-end justify-between">
+            <div className="flex items-end justify-between gap-4 flex-wrap">
                 <div>
                     <div className="label-eyebrow text-indigo-300">Reputation</div>
                     <h1 className="mt-1 text-3xl font-extrabold text-slate-50 tracking-tight">
-                        Reviews · Reply Protocol · Instagram Comments
+                        Reviews · Reply Protocol{commentsOn ? " · Instagram Comments" : ""}
                     </h1>
                     <p className="mt-2 text-sm text-slate-400">
                         AI-analysed, guardrail-safe, provenance-labelled.
@@ -93,9 +94,11 @@ export default function Reputation() {
                     <TabsTrigger value="protocol" data-testid="reputation-tab-protocol">
                         Reply Protocol
                     </TabsTrigger>
-                    <TabsTrigger value="comments" data-testid="reputation-tab-comments">
-                        Instagram Comments
-                    </TabsTrigger>
+                    {commentsOn && (
+                        <TabsTrigger value="comments" data-testid="reputation-tab-comments">
+                            Instagram Comments
+                        </TabsTrigger>
+                    )}
                 </TabsList>
 
                 <TabsContent value="reviews" className="mt-6 space-y-6">
@@ -161,9 +164,11 @@ export default function Reputation() {
                     <ReplyProtocol />
                 </TabsContent>
 
-                <TabsContent value="comments" className="mt-6">
-                    <Comments />
-                </TabsContent>
+                {commentsOn && (
+                    <TabsContent value="comments" className="mt-6">
+                        <Comments />
+                    </TabsContent>
+                )}
             </Tabs>
         </div>
     );
