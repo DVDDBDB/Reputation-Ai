@@ -575,6 +575,11 @@ async def ensure_indexes() -> None:
     await db.review_protocols.create_index("business_id", unique=True)
     await db.ig_comments.create_index([("tenant_id", 1), ("business_id", 1), ("created_at", -1)])
     await db.comment_moderation.create_index("business_id", unique=True)
+    await db.instagram_oauth_states.create_index("expires_at", expireAfterSeconds=0)
+    await db.instagram_oauth_states.create_index("state_hash", unique=True)
+    await db.instagram_accounts.create_index([("account_id", 1), ("status", 1)])
+    await db.instagram_webhook_events.create_index(
+        [("tenant_id", 1), ("business_id", 1), ("digest", 1)], unique=True)
     await db.connections.create_index([("business_id", 1), ("provider", 1)], unique=True)
     await db.alerts.create_index([("tenant_id", 1), ("business_id", 1), ("created_at", -1)])
     await db.monitoring_snapshots.create_index([("business_id", 1), ("created_at", -1)])

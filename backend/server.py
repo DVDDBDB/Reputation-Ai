@@ -75,6 +75,8 @@ from comments import (
     ig as ig_connector,
     apply_moderation_rule,
 )
+import instagram_oauth as instagram_live
+from fastapi.responses import RedirectResponse
 from integrations_svc import (
     PROVIDER_MAP,
     list_connections as list_connections_service,
@@ -135,58 +137,8 @@ app = FastAPI(title="LocalLift AI API", version="0.1.0",
 @app.on_event("startup")
 async def _startup() -> None:
     await ensure_indexes()
-    tenants_count = await db.tenants.count_documents({})
-    if tenants_count == 0:
-        logger.info("Seeding demo data...")
-        info = await seed_all()
-        logger.info("Seeded: %s", info)
-    # Idempotently ensure super admin exists (survives partial seeds).
-    existing_admin = await db.users.find_one(
-        {"email": "admin@locallift.demo"}, {"_id": 0})
-    if not existing_admin:
-        from seed import _seed_super_admin
-        admin_info = await _seed_super_admin()
-        logger.info("Seeded super admin: %s", admin_info["email"])
-
-    # Cleanup test-agent junk businesses (TEST_* names) plus their child docs
-    # so demo owners always see the real seeded businesses at index 0.
-    junk = await db.businesses.find(
-        {"name": {"$regex": "^TEST_"}}, {"_id": 0}
-    ).to_list(200)
-    for jb in junk:
-        for coll in [
-            "locations", "reviews", "complaints", "ai_memories", "autonomy",
-            "business_profiles", "review_protocols", "ig_comments",
-            "comment_moderation", "connections", "kpi_points", "briefings",
-            "weekly_reports", "audits", "period_reports", "report_schedules",
-            "monitoring_snapshots", "alerts", "approvals", "chat_messages",
-        ]:
-            await db[coll].delete_many({"business_id": jb["id"]})
-        await db.businesses.delete_one({"id": jb["id"]})
-    if junk:
-        logger.info("Cleaned %d TEST_ junk businesses", len(junk))
-
-    # Also cascade-delete TestTenant-* parent tenants that now have 0
-    # businesses (leftover from earlier E2E runs that created empty tenants).
-    empty_test_tenants = await db.tenants.find(
-        {"name": {"$regex": "^TestTenant"}}, {"_id": 0}
-    ).to_list(500)
-    removed_tenants = 0
-    for tt in empty_test_tenants:
-        biz_count = await db.businesses.count_documents({"tenant_id": tt["id"]})
-        if biz_count == 0:
-            for coll in [
-                "users", "sessions", "audit_logs", "feature_flags",
-                "chat_messages", "approvals", "alerts",
-            ]:
-                await db[coll].delete_many({"tenant_id": tt["id"]})
-            await db.tenants.delete_one({"id": tt["id"]})
-            removed_tenants += 1
-    if removed_tenants:
-        logger.info("Cleaned %d empty TestTenant-* tenants", removed_tenants)
-
+    # Production: preserve existing/demo records; no automatic seeding or cleanup.
     start_background_monitoring()
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -1385,6 +1337,8 @@ async def get_integrations(business_id: str, user: dict = Depends(resolve_curren
 async def integration_connect(business_id: str, provider: str,
                               user: dict = Depends(resolve_current_user)):
     await _get_business_or_403(user["tenant_id"], business_id)
+    if provider == "instagram":
+        return {"authorization_url": await instagram_live.authorization_url(user["tenant_id"], business_id, user["id"])}
     r = await demo_connect(user["tenant_id"], business_id, provider)
     if r.get("error"):
         raise HTTPException(HTTP_400_BAD_REQUEST, r["error"])
@@ -1398,6 +1352,8 @@ async def integration_connect(business_id: str, provider: str,
 async def integration_reconnect(business_id: str, provider: str,
                                 user: dict = Depends(resolve_current_user)):
     await _get_business_or_403(user["tenant_id"], business_id)
+    if provider == "instagram":
+        return {"authorization_url": await instagram_live.authorization_url(user["tenant_id"], business_id, user["id"])}
     await demo_disconnect(user["tenant_id"], business_id, provider)
     r = await demo_connect(user["tenant_id"], business_id, provider)
     await audit(user["tenant_id"], "integration.reconnect", actor_kind="user",
@@ -1410,6 +1366,8 @@ async def integration_reconnect(business_id: str, provider: str,
 async def integration_disconnect(business_id: str, provider: str,
                                  user: dict = Depends(resolve_current_user)):
     await _get_business_or_403(user["tenant_id"], business_id)
+    if provider == "instagram":
+        return await instagram_live.disconnect(user["tenant_id"], business_id)
     r = await demo_disconnect(user["tenant_id"], business_id, provider)
     await audit(user["tenant_id"], "integration.disconnect", actor_kind="user",
                 actor_user_id=user["id"], business_id=business_id,
@@ -1421,6 +1379,8 @@ async def integration_disconnect(business_id: str, provider: str,
 async def integration_sync(business_id: str, provider: str,
                            user: dict = Depends(resolve_current_user)):
     await _get_business_or_403(user["tenant_id"], business_id)
+    if provider == "instagram":
+        raise HTTPException(501, "instagram_live_sync_not_implemented")
     r = await demo_sync_now(user["tenant_id"], business_id, provider)
     if r.get("error"):
         raise HTTPException(HTTP_400_BAD_REQUEST, r["error"])
@@ -2007,6 +1967,23 @@ async def wa_webhook_event(business_id: str, request: Request):
     return r
 
 
+@app.get("/api/instagram/oauth/callback")
+async def instagram_oauth_callback(code: str = "", state: str = "", error: str = ""):
+    if error:
+        return RedirectResponse(url="/settings?instagram=cancelled", status_code=303)
+    await instagram_live.oauth_callback(code, state)
+    return RedirectResponse(url="/settings?instagram=connected", status_code=303)
+
+
+@app.get("/api/businesses/{business_id}/instagram/accounts")
+async def instagram_accounts(business_id: str, user: dict = Depends(resolve_current_user)):
+    await _get_business_or_403(user["tenant_id"], business_id)
+    docs = await db.instagram_accounts.find(
+        {"tenant_id": user["tenant_id"], "business_id": business_id},
+        {"_id": 0, "token_ciphertext": 0}).to_list(50)
+    return {"accounts": docs}
+
+
 # ---- Instagram webhook (Meta standard) -------------------------------------
 # Paste into Meta App Dashboard: callback URL = {REACT_APP_BACKEND_URL}/api/webhooks/instagram,
 # verify token = META_WEBHOOK_VERIFY_TOKEN from backend/.env.
@@ -2028,22 +2005,19 @@ async def ig_webhook_event(request: Request):
     import hashlib
     import hmac
     raw = await request.body()
-    # Signature is only enforced when META_APP_SECRET is set; otherwise events are accepted unsigned.
+    # Fail closed if webhook authentication cannot be performed.
     secret = os.environ.get("META_APP_SECRET", "")
-    if secret:
-        sig = request.headers.get("X-Hub-Signature-256", "")
-        digest = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(sig, digest):
-            raise HTTPException(HTTP_403_FORBIDDEN, "invalid signature")
+    if not secret:
+        raise HTTPException(503, "meta_app_secret_not_configured")
+    sig = request.headers.get("X-Hub-Signature-256", "")
+    digest = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, digest):
+        raise HTTPException(HTTP_403_FORBIDDEN, "invalid signature")
     try:
         payload = json.loads(raw or b"{}")
     except ValueError:
         payload = {"raw": raw.decode("utf-8", "replace")}
-    logger.info("instagram_webhook_event %s", json.dumps({
-        "received_at": datetime.now(timezone.utc).isoformat(),
-        "signature_verified": bool(secret),
-        "payload": payload,
-    }))
+    await instagram_live.ingest_verified_webhook(payload)
     return {"status": "received"}
 
 
