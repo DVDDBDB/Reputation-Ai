@@ -146,6 +146,7 @@ async def _startup() -> None:
     # Production: preserve existing/demo records; no automatic seeding or cleanup.
     await presence_svc.mark_interrupted()
     start_background_monitoring()
+    app.state.ig_backfill = asyncio.get_running_loop().create_task(instagram_comments.backfill_all())
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -480,9 +481,17 @@ async def list_approvals(business_id: str, status: Optional[str] = "pending",
     await _get_business_or_403(user["tenant_id"], business_id)
     await admin_svc.flags_enforce(user["tenant_id"], "approvals")
     q: dict = {"tenant_id": user["tenant_id"], "business_id": business_id}
-    if status:
+    if status == "pending":
+        # Include items whose publish was interrupted (claim older than a few minutes).
+        stale_before = (utcnow() - timedelta(minutes=APPROVAL_CLAIM_MINUTES)).isoformat()
+        q["$or"] = [{"status": "pending"},
+                    {"status": "processing", "processing_at": {"$lt": stale_before}}]
+    elif status:
         q["status"] = status
     rows = await db.approvals.find(q, {"_id": 0}).sort("created_at", -1).to_list(200)
+    for r in rows:
+        if r.get("status") == "processing":
+            r["status"] = "pending"
     # Mark stale
     cutoff = utcnow() - timedelta(days=7)
     for r in rows:
@@ -493,6 +502,9 @@ async def list_approvals(business_id: str, status: Optional[str] = "pending",
             created = created.replace(tzinfo=timezone.utc)
         r["is_stale"] = created < cutoff and r["status"] == "pending"
     return {"approvals": rows}
+
+
+APPROVAL_CLAIM_MINUTES = 5
 
 
 class ApprovalDecision(BaseModel):
@@ -507,15 +519,22 @@ async def decide_approval(approval_id: str, payload: ApprovalDecision,
                                     {"_id": 0})
     if not a:
         raise HTTPException(HTTP_404_NOT_FOUND, "Approval not found")
-    if a["status"] != "pending":
+    now = utcnow()
+    # "processing" = someone is publishing it right now. If that was minutes ago
+    # the server died mid-send, so the approval is open again.
+    stale_before = (now - timedelta(minutes=APPROVAL_CLAIM_MINUTES)).isoformat()
+    open_filter = {"$or": [{"status": "pending"},
+                           {"status": "processing", "processing_at": {"$lt": stale_before}}]}
+    if a["status"] == "processing" and (a.get("processing_at") or "") >= stale_before:
+        raise HTTPException(HTTP_409_CONFLICT, "This approval is already being handled.")
+    if a["status"] not in ("pending", "processing"):
         raise HTTPException(HTTP_400_BAD_REQUEST, "Already resolved")
 
     action = payload.action
-    now = utcnow()
 
     if action == "reject":
         r = await db.approvals.update_one(
-            {"id": approval_id, "tenant_id": user["tenant_id"], "status": "pending"},
+            {"id": approval_id, "tenant_id": user["tenant_id"], **open_filter},
             {"$set": {"status": "rejected", "resolved_at": now.isoformat(),
                       "resolver_user_id": user["id"]}},
         )
@@ -561,7 +580,7 @@ async def decide_approval(approval_id: str, payload: ApprovalDecision,
         # Claim the approval atomically so a double click or two teammates
         # can't publish the same reply twice; release it if anything fails.
         claimed = await db.approvals.find_one_and_update(
-            {"id": approval_id, "tenant_id": user["tenant_id"], "status": "pending"},
+            {"id": approval_id, "tenant_id": user["tenant_id"], **open_filter},
             {"$set": {"status": "processing", "processing_at": now.isoformat()}})
         if not claimed:
             raise HTTPException(HTTP_409_CONFLICT, "This approval is already being handled.")

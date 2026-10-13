@@ -23,7 +23,7 @@ from cryptography.fernet import Fernet
 from llm_client import LlmChat, UserMessage
 
 from db import Approval, AuditLog, db, iso, new_id, utcnow
-from ai_service import audit, RISK_KEYWORDS
+from ai_service import audit, RISK_KEYWORDS, contains_prohibited, detect_risk
 
 logger = logging.getLogger("locallift.whatsapp")
 
@@ -897,6 +897,16 @@ async def process_incoming_message(
             return {"incoming": in_msg, "action": "rule_ignored",
                     "rule": rule_hit, "thread_id": thread["id"]}
 
+    # Safety override: risky topics or banned claims are never sent automatically.
+    safety_reason = None
+    if intent_mode == "AUTOPILOT":
+        risky, reasons = detect_risk(text)
+        banned = contains_prohibited(reply_text or "", memory.get("prohibited_claims", []))
+        if risky or banned:
+            intent_mode = "APPROVAL"
+            safety_reason = (f"Safety override: {', '.join(reasons)}" if risky
+                             else f"Reply mentions a banned claim: {banned}")
+
     if intent_mode == "ESCALATE":
         await db.wa_threads.update_one(
             {"id": thread["id"]},
@@ -924,8 +934,8 @@ async def process_incoming_message(
                 "customer_phone": customer_phone,
                 "incoming_text": text, "is_simulated": is_simulated,
             },
-            reason=(f"WhatsApp intent {analysis['intent']} routed to approval "
-                    f"(rule={rule_hit['title'] if rule_hit else 'default autonomy'})"),
+            reason=safety_reason or (f"WhatsApp intent {analysis['intent']} routed to approval "
+                                     f"(rule={rule_hit['title'] if rule_hit else 'default autonomy'})"),
         )
         await db.approvals.insert_one(appr.to_mongo())
         out_msg = await _insert_message(

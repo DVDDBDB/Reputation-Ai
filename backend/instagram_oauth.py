@@ -93,6 +93,14 @@ async def oauth_callback(code, state):
     app_scoped_id = str(account.get('id') or '')
     if not account_id:
         safe_error('instagram_account_missing')
+    # Rows saved before v2 used the app-scoped id as account_id; bring them in line
+    # so the ownership check and the upsert below see the same account.
+    if app_scoped_id and app_scoped_id != account_id:
+        await db.instagram_accounts.update_many(
+            {'account_id': app_scoped_id, 'app_scoped_id': {'$exists': False}},
+            {'$set': {'account_id': account_id, 'app_scoped_id': app_scoped_id}})
+        await db.ig_comments.update_many({'account_id': app_scoped_id},
+                                         {'$set': {'account_id': account_id}})
     # Never assign one Instagram identity to another tenant, even during reconnection.
     owner = await db.instagram_accounts.find_one({'account_id': account_id, 'status': 'connected'})
     if owner and (owner['tenant_id'] != record['tenant_id'] or owner['business_id'] != record['business_id']):

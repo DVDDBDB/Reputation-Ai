@@ -82,6 +82,20 @@ async def live_account(tenant_id: str, business_id: str) -> Optional[dict]:
     return acct
 
 
+async def backfill_all() -> int:
+    """Run once at startup: upgrade every connection saved before v2."""
+    rows = await db.instagram_accounts.find(
+        {"status": "connected", "app_scoped_id": {"$exists": False}},
+        {"_id": 0, "tenant_id": 1, "business_id": 1}).to_list(500)
+    fixed = 0
+    for r in rows:
+        try:
+            fixed += int(bool(await live_account(r["tenant_id"], r["business_id"])))
+        except Exception as exc:  # never block startup
+            log.warning("instagram id backfill failed for %s: %s", r["business_id"], exc)
+    return fixed
+
+
 async def _backfill_ids(acct: dict) -> None:
     """Accounts connected before v2 stored the app-scoped id only; webhooks use
     the professional account id (user_id). Look it up once and store both."""

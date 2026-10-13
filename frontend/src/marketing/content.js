@@ -153,7 +153,7 @@ export const FAQ = [
     },
     {
         q: "Will anything be posted without my say-so?",
-        a: "Review replies, comment replies and fixes start in Approval mode and wait in your approvals inbox. On WhatsApp, simple questions about hours, location and services are answered automatically by default; prices, bookings and complaints wait for you, and you can change any of these. Legal threats, injuries, medical and privacy issues are always routed to a person.",
+        a: "Review replies, comment replies and fixes start in Approval mode and wait in your approvals inbox. On WhatsApp, simple questions about hours, location and services are answered automatically by default; prices, bookings and complaints wait for you, and you can change any of these. Whatever the setting, a message that mentions legal threats, injuries, medical or privacy issues — or a reply that uses a claim you've banned — is never sent without you.",
     },
     {
         q: "How does it find my profiles?",
