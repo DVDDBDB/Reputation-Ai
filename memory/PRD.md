@@ -1,5 +1,12 @@
 # LocalLift AI — PRD (Phase 6 · WhatsApp + AI Inbox)
 
+## 2026-10-13 · Presence detection v3 + per-handle analysis
+- **Detection** (`discovery.py`, `handles.py`, `presence_providers.py`): name + city + optional description → website, GBP, Instagram, Facebook, LinkedIn, phone, address, category, logo. Evidence-scored candidates (website links / JSON-LD sameAs / Maps embeds, Google Places API (New), knowledge panel, platform site: search, public profile checks, multi-source agreement) with alternatives; LLM may only pick among found candidates. Providers via env: GOOGLE_PLACES_API_KEY, SERPER_API_KEY (or SERPAPI/BRAVE), DISCOVERY_COUNTRY.
+- **Approval**: onboarding review screen — approve / edit / re-search / reject per field, branch picker for multi-location results; only approved fields saved.
+- **Analysis** (`presence_analysis.py`, `/presence` page): background job → GBP (Places details: rating, reviews, hours, photos) → website, Instagram (Graph API if connected, else public meta), Facebook, LinkedIn → NAP consistency → AI analysis (facts-only, sanitised; rules fallback) → full audit. Limited-data platforms get no score rather than a guessed one.
+- Fixes: onboarding discover ignored city; confirm never started analysis; audit read empty `business_profiles` for discovery-created businesses; new business not selected after onboarding.
+- Tests: `backend/tests/test_presence_discovery.py` (17 offline tests incl. API e2e with mongomock).
+
 ## 2026-09-25 · Phase 6 shipped
 ### WhatsApp Business API integration (honesty-first)
 - **Simulation by default** until real Meta credentials verified. Every simulated surface labelled "Simulation — connect WhatsApp Business API to go live".

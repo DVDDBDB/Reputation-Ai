@@ -551,15 +551,24 @@ def parse_page(html: str, base_url: str) -> dict:
             t = str(e.get("@type", "")).lower()
             if any(x in t for x in ("organization","localbusiness","restaurant","store","business")):
                 ld_name = ld_name or e.get("name")
-                if not ld_phone and e.get("telephone"): ld_phone = str(e["telephone"])
+                if not ld_phone and e.get("telephone"):
+                    tel = e["telephone"]
+                    ld_phone = str(tel[0] if isinstance(tel, list) and tel else tel)
                 addr = e.get("address")
+                if isinstance(addr, list) and addr:
+                    addr = addr[0]
                 if isinstance(addr, dict) and not ld_address:
-                    ld_address = ", ".join(filter(None, [addr.get("streetAddress"),
-                        addr.get("addressLocality"), addr.get("addressRegion"),
-                        addr.get("postalCode"), addr.get("addressCountry")]))
+                    country = addr.get("addressCountry")
+                    if isinstance(country, dict):
+                        country = country.get("name")
+                    ld_address = ", ".join(str(x).strip() for x in [
+                        addr.get("streetAddress"), addr.get("addressLocality"),
+                        addr.get("addressRegion"), addr.get("postalCode"), country]
+                        if x and not isinstance(x, (dict, list))) or None
                 elif isinstance(addr, str) and not ld_address:
                     ld_address = addr
-                if not ld_url and e.get("url"): ld_url = e["url"]
+                if not ld_url and isinstance(e.get("url"), str): ld_url = e["url"]
+                if ld_name is not None and not isinstance(ld_name, str): ld_name = str(ld_name)
                 same_as = e.get("sameAs") or []
                 if isinstance(same_as, list):
                     for u in same_as:

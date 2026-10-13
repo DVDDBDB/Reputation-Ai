@@ -110,10 +110,25 @@ async def update_profile_field(tenant_id: str, business_id: str,
         updates["discovery_confidence"] = confidence
         updates["discovery_reasons"] = reasons
 
+    if field == "google_business_url":
+        # A new listing link invalidates the stored Places id.
+        import handles as handle_utils
+        updates["google_place_id"] = (handle_utils.normalize_google_business(value or "") or {}).get("place_id")
+
     await db.businesses.update_one(
         {"id": business_id, "tenant_id": tenant_id},
         {"$set": updates},
     )
+    # Keep the legacy profile doc (read by audit / SEO / WhatsApp) in sync.
+    legacy = {"website_url": "website", "phone": "phone", "address": "address",
+              "business_description": "description", "instagram_url": "instagram",
+              "facebook_url": "facebook", "linkedin_url": "linkedin",
+              "google_business_url": "google_business", "logo_url": "logo_url"}.get(field)
+    if legacy:
+        await db.business_profiles.update_one(
+            {"business_id": business_id},
+            {"$set": {legacy: value, "tenant_id": tenant_id, "updated_at": now}},
+            upsert=True)
     return {"ok": True, "field": field, "value": value}
 
 
@@ -157,7 +172,8 @@ async def rediscover(tenant_id: str, business_id: str) -> dict:
         {"tenant_id": tenant_id, "id": business_id}, {"_id": 0})
     if not biz:
         return {"error": "not_found"}
-    result = await discover_business(biz["name"], biz.get("city"))
+    result = await discover_business(biz["name"], biz.get("city"),
+                                     biz.get("business_description"))
     fields = result.get("fields", {})
     proposed: list[dict] = []
     reverse = {v: k for k, v in TRISTATE_PLATFORMS.items()}
@@ -179,7 +195,7 @@ async def rediscover(tenant_id: str, business_id: str) -> dict:
             continue
         current = biz.get(biz_field)
         new_val = cfg.get("value")
-        if new_val and new_val != current:
+        if new_val and str(new_val).rstrip("/") != str(current or "").rstrip("/"):
             proposed.append({
                 "platform": platform,
                 "field": biz_field,

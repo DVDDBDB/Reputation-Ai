@@ -147,7 +147,10 @@ async def _ai_score_and_issues(profile: dict, business: dict, memory: dict,
         "explaining what's missing. Provenance MUST be 'AI Analysis' for any "
         "field you did not directly observe (e.g. GBP details, since no live "
         "connector is available yet). Do NOT invent specific numbers of "
-        "followers or reviews you didn't see."
+        "followers or reviews you didn't see. When 'observed_presence' contains "
+        "metrics (rating, review_count, followers, failed checks), base the gbp, "
+        "gmaps, reviews, instagram, facebook and linkedin scores on them and use "
+        "provenance 'Publicly Discovered Data' for issues drawn from them."
     )
     ctx = {
         "business": {"name": business["name"], "category": business.get("category")},
@@ -160,6 +163,7 @@ async def _ai_score_and_issues(profile: dict, business: dict, memory: dict,
             "instagram": profile.get("instagram"),
             "facebook": profile.get("facebook"),
             "linkedin": profile.get("linkedin"),
+            "google_business": profile.get("google_business"),
         },
         "memory": {
             "brand_voice": memory.get("brand_voice"),
@@ -167,6 +171,7 @@ async def _ai_score_and_issues(profile: dict, business: dict, memory: dict,
             "services": memory.get("services", []),
             "approved_claims": memory.get("approved_claims", []),
         },
+        "observed_presence": profile.get("presence_facts") or {},
         "website_meta": {
             "reachable": website_meta.get("reachable"),
             "title": website_meta.get("title"),
@@ -237,6 +242,24 @@ async def run_audit(tenant_id: str, business_id: str) -> dict:
     business = await db.businesses.find_one({"tenant_id": tenant_id, "id": business_id}, {"_id": 0})
     profile = await db.business_profiles.find_one({"business_id": business_id}, {"_id": 0}) or {}
     memory = await db.ai_memories.find_one({"business_id": business_id}, {"_id": 0}) or {}
+    # Businesses created via discovery keep their approved handles on the
+    # business document — fall back to those so the audit never runs empty.
+    for pkey, bkey in (("website", "website_url"), ("phone", "phone"), ("address", "address"),
+                       ("description", "business_description"), ("instagram", "instagram_url"),
+                       ("facebook", "facebook_url"), ("linkedin", "linkedin_url"),
+                       ("google_business", "google_business_url")):
+        if not profile.get(pkey) and business.get(bkey):
+            profile[pkey] = business[bkey]
+    presence = await db.presence_analyses.find_one(
+        {"tenant_id": tenant_id, "business_id": business_id, "status": "done"},
+        {"_id": 0, "platforms": 1, "consistency": 1}, sort=[("created_at", -1)])
+    if presence:
+        profile["presence_facts"] = {
+            p: {"status": r.get("status"), "source": r.get("source"), "score": r.get("score"),
+                "metrics": {k: v for k, v in (r.get("metrics") or {}).items()
+                            if k not in ("recent_reviews", "hours", "socials_linked")},
+                "failed_checks": [c["label"] for c in r.get("checks") or [] if c["status"] == "fail"]}
+            for p, r in (presence.get("platforms") or {}).items() if isinstance(r, dict)}
 
     website = profile.get("website")
     website_meta: dict = {}

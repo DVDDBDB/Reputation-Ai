@@ -24,6 +24,7 @@ import AdminConsole from "@/pages/AdminConsole";
 import CompanyProfile from "@/pages/CompanyProfile";
 import Inbox from "@/pages/Inbox";
 import SEO from "@/pages/SEO";
+import Presence from "@/pages/Presence";
 import { Loader2 } from "lucide-react";
 
 function ProtectedShell() {
@@ -93,6 +94,7 @@ function Router() {
             <Route path="/" element={<ProtectedShell />}>
                 <Route index element={<Navigate to="/dashboard" replace />} />
                 <Route path="dashboard" element={<Home />} />
+                <Route path="presence" element={<Presence />} />
                 <Route path="ai-manager" element={<AIManager />} />
                 <Route path="audit" element={<Audit />} />
                 <Route path="reputation" element={<Reputation />} />

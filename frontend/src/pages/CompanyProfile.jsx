@@ -33,6 +33,7 @@ const STATUS_ICONS = {
 
 export default function CompanyProfile() {
     const { currentBusiness } = useApp();
+    const nav = useNavigate();
     const [profile, setProfile] = useState(null);
     const [completeness, setCompleteness] = useState(null);
     const [loading, setLoading] = useState(true);
@@ -152,6 +153,13 @@ export default function CompanyProfile() {
                     </p>
                 </div>
                 <div className="flex gap-2">
+                    <Button
+                        data-testid="view-presence-btn"
+                        onClick={() => nav("/presence")}
+                        className="bg-indigo-500 hover:bg-indigo-400 text-white gap-2"
+                    >
+                        <Sparkles className="h-4 w-4" /> Presence analysis
+                    </Button>
                     <Button
                         data-testid="rediscover-btn"
                         onClick={runRediscover}

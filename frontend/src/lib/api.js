@@ -136,8 +136,10 @@ export const api = {
     adminModules: () => client.get("/admin/modules").then((r) => r.data),
 
     // Phase 5 — Real Discovery + Company Profile
-    discoverySearch: (name, city) =>
-        client.post("/discovery/search", { name, city }).then((r) => r.data),
+    discoverySearch: (name, city, description) =>
+        client.post("/discovery/search", { name, city, description }).then((r) => r.data),
+    discoveryProviders: () =>
+        client.get("/discovery/providers").then((r) => r.data),
     discoveryRefine: (payload) =>
         client.post("/discovery/refine", payload).then((r) => r.data),
     discoveryVerifyUrl: (url, field, name) =>
@@ -159,8 +161,16 @@ export const api = {
     profileFixWithAI: (id, platform, item, fix_kind, context = {}) =>
         client.post(`/businesses/${id}/profile/fix-with-ai`, { platform, item, fix_kind, context }).then((r) => r.data),
 
-    onboardingDiscover: (name) =>
-        client.post("/onboarding/discover", { name }).then((r) => r.data),
+    onboardingDiscover: (name, city, description) =>
+        client.post("/onboarding/discover", { name, city, description }).then((r) => r.data),
+
+    // Presence analysis (per-handle + AI)
+    presenceAnalyse: (id, run_audit = false) =>
+        client.post(`/businesses/${id}/presence/analyse`, { run_audit }).then((r) => r.data),
+    presenceLatest: (id) =>
+        client.get(`/businesses/${id}/presence/latest`).then((r) => r.data),
+    presenceGet: (id, analysisId) =>
+        client.get(`/businesses/${id}/presence/analyses/${analysisId}`).then((r) => r.data),
     onboardingConfirm: (payload) =>
         client.post("/onboarding/confirm", payload).then((r) => r.data),
 

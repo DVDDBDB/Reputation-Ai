@@ -297,8 +297,12 @@ function IntegrationCard({ card, businessId, onChange }) {
     const run = async (fn, kind) => {
         setBusy(kind);
         try {
-            await fn();
-            toast.success(`${card.label} · ${kind} (demo)`);
+            const result = await fn();
+            if (result?.authorization_url) {
+                window.location.assign(result.authorization_url);
+                return;
+            }
+            toast.success(card.provider === "instagram" ? `${card.label} · ${kind}` : `${card.label} · ${kind} (demo)`);
             onChange?.();
         } catch {
             toast.error(`${kind} failed`);
@@ -327,7 +331,7 @@ function IntegrationCard({ card, businessId, onChange }) {
                                 : "border-white/10 text-slate-400"
                         }
                     >
-                        {isConnected ? "Connected · Demo" : "Not connected"}
+                        {isConnected ? (card.provider === "instagram" && card.mode === "live" ? "Connected · Live" : "Connected · Demo") : "Not connected"}
                     </Badge>
                     {isConnected && (
                         <Badge className="bg-amber-500/15 border border-amber-500/30 text-amber-200 text-[10px]">
@@ -368,7 +372,7 @@ function IntegrationCard({ card, businessId, onChange }) {
                         className="bg-indigo-500 hover:bg-indigo-400 text-white gap-1.5 h-8"
                     >
                         {busy === "connect" ? <Loader2 className="h-3 w-3 animate-spin" /> : <Plug className="h-3 w-3" />}
-                        Connect (demo)
+                        {card.provider === "instagram" ? "Connect Instagram" : "Connect (demo)"}
                     </Button>
                 ) : (
                     <>

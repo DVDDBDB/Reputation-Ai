@@ -1,0 +1,139 @@
+"""Instagram Login OAuth, tenant-scoped connections, and webhook inbox.
+
+External API operations must be validated with a real Meta app before production rollout.
+"""
+import hashlib
+import os
+import secrets
+from datetime import timedelta
+from urllib.parse import urlencode
+
+import httpx
+from cryptography.fernet import Fernet
+from fastapi import HTTPException
+
+from db import db, utcnow
+
+AUTH_URL = 'https://www.instagram.com/oauth/authorize'
+TOKEN_URL = 'https://api.instagram.com/oauth/access_token'
+GRAPH_URL = 'https://graph.instagram.com'
+SCOPES = 'instagram_business_basic,instagram_business_manage_comments,instagram_business_manage_messages'
+
+
+def settings():
+    app_id = os.getenv('INSTAGRAM_APP_ID', '')
+    app_secret = os.getenv('INSTAGRAM_APP_SECRET', '')
+    redirect = os.getenv('INSTAGRAM_REDIRECT_URI', '')
+    key = os.getenv('TOKEN_ENCRYPTION_KEY', '')
+    if not all((app_id, app_secret, redirect, key)):
+        raise HTTPException(503, 'instagram_oauth_not_configured')
+    if not redirect.startswith('https://'):
+        raise HTTPException(503, 'instagram_redirect_requires_https')
+    try:
+        crypto = Fernet(key.encode())
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(503, 'invalid_token_encryption_key') from exc
+    return app_id, app_secret, redirect, crypto
+
+
+def safe_error(code):
+    raise HTTPException(400, code)
+
+
+async def authorization_url(tenant_id, business_id, user_id):
+    app_id, _, redirect, _ = settings()
+    state = secrets.token_urlsafe(32)
+    await db.instagram_oauth_states.insert_one({
+        'state_hash': hashlib.sha256(state.encode()).hexdigest(),
+        'tenant_id': tenant_id, 'business_id': business_id, 'user_id': user_id,
+        'created_at': utcnow(), 'expires_at': utcnow() + timedelta(minutes=10),
+    })
+    query = urlencode({'client_id': app_id, 'redirect_uri': redirect, 'response_type': 'code',
+                       'scope': SCOPES, 'state': state, 'force_reauth': 'true'})
+    return f'{AUTH_URL}?{query}'
+
+
+async def oauth_callback(code, state):
+    if not code or not state or len(code) > 4096 or len(state) > 256:
+        safe_error('invalid_oauth_response')
+    record = await db.instagram_oauth_states.find_one_and_delete(
+        {'state_hash': hashlib.sha256(state.encode()).hexdigest()})
+    if not record or record['expires_at'] < utcnow():
+        safe_error('invalid_or_expired_oauth_state')
+    app_id, app_secret, redirect, crypto = settings()
+    async with httpx.AsyncClient(timeout=15) as client:
+        try:
+            response = await client.post(TOKEN_URL, data={
+                'client_id': app_id, 'client_secret': app_secret, 'grant_type': 'authorization_code',
+                'redirect_uri': redirect, 'code': code.removesuffix('#_')})
+            response.raise_for_status()
+            token_data = response.json()
+            short_token = token_data['access_token']
+            exchange = await client.get(f'{GRAPH_URL}/access_token', params={
+                'grant_type': 'ig_exchange_token', 'client_secret': app_secret,
+                'access_token': short_token})
+            exchange.raise_for_status()
+            long_data = exchange.json()
+            access_token = long_data['access_token']
+            profile = await client.get(f'{GRAPH_URL}/me', params={
+                'fields': 'id,username', 'access_token': access_token})
+            profile.raise_for_status()
+            account = profile.json()
+        except (httpx.HTTPError, KeyError, ValueError) as exc:
+            raise HTTPException(502, 'instagram_token_exchange_failed') from exc
+    account_id = str(account.get('id', ''))
+    if not account_id:
+        safe_error('instagram_account_missing')
+    # Never assign one Instagram identity to another tenant, even during reconnection.
+    owner = await db.instagram_accounts.find_one({'account_id': account_id, 'status': 'connected'})
+    if owner and (owner['tenant_id'] != record['tenant_id'] or owner['business_id'] != record['business_id']):
+        raise HTTPException(409, 'instagram_account_already_owned_by_another_tenant')
+    now = utcnow()
+    doc = {'tenant_id': record['tenant_id'], 'business_id': record['business_id'],
+           'account_id': account_id, 'username': account.get('username', ''),
+           'token_ciphertext': crypto.encrypt(access_token.encode()).decode(),
+           'status': 'connected', 'connected_at': now, 'updated_at': now,
+           'expires_at': now + timedelta(seconds=int(long_data.get('expires_in', 5184000))),
+           'scopes_requested': SCOPES.split(',')}
+    await db.instagram_accounts.update_one(
+        {'tenant_id': record['tenant_id'], 'business_id': record['business_id'], 'account_id': account_id},
+        {'$set': doc}, upsert=True)
+    await db.connections.update_one(
+        {'tenant_id': record['tenant_id'], 'business_id': record['business_id'], 'provider': 'instagram'},
+        {'$set': {'status': 'connected', 'mode': 'live', 'account_name': doc['username'],
+                  'label': 'Instagram OAuth connection', 'connected_at': now.isoformat(),
+                  'permissions': SCOPES.split(',')}}, upsert=True)
+    return record['business_id']
+
+
+async def disconnect(tenant_id, business_id):
+    await db.instagram_accounts.update_many(
+        {'tenant_id': tenant_id, 'business_id': business_id},
+        {'$set': {'status': 'disconnected', 'token_ciphertext': None, 'updated_at': utcnow()}})
+    await db.connections.update_one(
+        {'tenant_id': tenant_id, 'business_id': business_id, 'provider': 'instagram'},
+        {'$set': {'status': 'not_connected', 'mode': 'off', 'account_name': None}})
+    return {'status': 'not_connected'}
+
+
+async def ingest_verified_webhook(payload):
+    """Persist matched events without automatic messaging or moderation side effects."""
+    count = 0
+    for entry in payload.get('entry', []):
+        if not isinstance(entry, dict):
+            continue
+        ids = [str(entry.get('id', ''))]
+        for event in entry.get('messaging', []):
+            if isinstance(event, dict):
+                ids.append(str(event.get('recipient', {}).get('id', '')))
+        for account in await db.instagram_accounts.find({'account_id': {'$in': ids}, 'status': 'connected'}).to_list(20):
+            # Store in separate per-tenant inbox, no tokens and no sensitive payload logging.
+            digest = hashlib.sha256((account['account_id'] + str(entry)).encode()).hexdigest()
+            result = await db.instagram_webhook_events.update_one(
+                {'tenant_id': account['tenant_id'], 'business_id': account['business_id'], 'digest': digest},
+                {'$setOnInsert': {'tenant_id': account['tenant_id'], 'business_id': account['business_id'],
+                                 'account_id': account['account_id'], 'digest': digest,
+                                 'payload': entry, 'received_at': utcnow(), 'status': 'unprocessed'}},
+                upsert=True)
+            count += int(result.upserted_id is not None)
+    return count
