@@ -449,6 +449,14 @@ async def _instagram_graph(biz: dict) -> Optional[dict]:
 async def analyse_instagram(biz: dict, ctx: dict) -> dict:
     url = biz.get("instagram_url")
     if not url:
+        # A connected Instagram account counts even if no URL was approved.
+        acct = await db.instagram_accounts.find_one(
+            {"tenant_id": biz["tenant_id"], "business_id": biz["id"], "status": "connected"},
+            {"_id": 0, "username": 1})
+        if acct and acct.get("username"):
+            url = f"https://www.instagram.com/{acct['username']}/"
+            biz = {**biz, "instagram_url": url}
+    if not url:
         return _not_provided("instagram")
     n = H.normalize_instagram(url) or {}
     handle = n.get("handle") or url.rstrip("/").split("/")[-1]

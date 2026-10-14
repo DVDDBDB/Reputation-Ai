@@ -1,9 +1,10 @@
-"""Instagram Comments — DemoInstagramConnector + AI classifier.
+"""Instagram Comments — connector + AI classifier.
 
 Mirrors the Instagram Graph API shape (list_comments / reply_comment /
 hide_comment / delete_comment). Every moderation action writes to the audit
-log; because there is no live Instagram connection, moderation actions are
-labelled 'Demo action — real enforcement requires a live Instagram connection'.
+log. Comments synced from a connected Instagram account are acted on live
+(see instagram_comments.py); seeded sample comments are labelled
+'Demo action — real enforcement requires a live Instagram connection'.
 """
 from __future__ import annotations
 
@@ -161,7 +162,45 @@ class DemoInstagramConnector:
         return {"status": "flagged", "demo": True, "label": DEMO_LABEL}
 
 
-ig = DemoInstagramConnector()
+class InstagramConnector(DemoInstagramConnector):
+    """Routes each action by where the comment came from: comments synced from
+    a connected Instagram account (source="instagram") are acted on through
+    the Instagram API; seeded sample comments keep the demo behaviour."""
+
+    async def _live(self, comment_id: str) -> Optional[dict]:
+        c = await db.ig_comments.find_one({"id": comment_id}, {"_id": 0})
+        return c if c and c.get("source") == "instagram" and c.get("ig_comment_id") else None
+
+    async def reply_comment(self, comment_id: str, text: str) -> dict:
+        live = await self._live(comment_id)
+        if live:
+            import instagram_comments
+            return await instagram_comments.reply(live, text)
+        return await super().reply_comment(comment_id, text)
+
+    async def hide_comment(self, comment_id: str) -> dict:
+        live = await self._live(comment_id)
+        if live:
+            import instagram_comments
+            return await instagram_comments.set_hidden(live, True)
+        return await super().hide_comment(comment_id)
+
+    async def delete_comment(self, comment_id: str) -> dict:
+        live = await self._live(comment_id)
+        if live:
+            import instagram_comments
+            return await instagram_comments.delete(live)
+        return await super().delete_comment(comment_id)
+
+    async def flag_comment(self, comment_id: str) -> dict:
+        # Flagging is internal to Reputation AI — nothing is sent to Instagram.
+        if await self._live(comment_id):
+            await db.ig_comments.update_one({"id": comment_id}, {"$set": {"status": "flagged"}})
+            return {"status": "flagged", "demo": False, "label": "Flagged for your review"}
+        return await super().flag_comment(comment_id)
+
+
+ig = InstagramConnector()
 
 
 # ---------------------------------------------------------------------------
@@ -287,23 +326,23 @@ async def apply_moderation_rule(comment: dict, mod_config: dict,
     rule = rules.get(comment.get("classification", "Normal"), {})
     action = rule.get("moderation", "ignore")
     result = {"action": action, "applied": False}
-    if action == "auto_hide":
-        await ig.hide_comment(comment["id"])
+    live = comment.get("source") == "instagram"
+    if live and action == "auto_delete":
+        # On a real account an automatic rule hides instead of deleting, so a
+        # misclassified customer comment can still be restored.
+        action = "auto_hide"
+    handler = {"auto_hide": ig.hide_comment, "auto_delete": ig.delete_comment,
+               "flag": ig.flag_comment}.get(action)
+    if handler:
+        res = await handler(comment["id"])
         result["applied"] = True
-        result["label"] = DEMO_LABEL
-    elif action == "auto_delete":
-        await ig.delete_comment(comment["id"])
-        result["applied"] = True
-        result["label"] = DEMO_LABEL
-    elif action == "flag":
-        await ig.flag_comment(comment["id"])
-        result["applied"] = True
-        result["label"] = DEMO_LABEL
+        result["label"] = res.get("label", DEMO_LABEL)
+        result["demo"] = res.get("demo", True)
     if result["applied"]:
         await audit_log(tenant_id, f"comment.moderation.{action}",
                         actor_kind="ai", actor_user_id=user_id,
                         business_id=business_id,
                         metadata={"comment_id": comment["id"],
                                   "class": comment.get("classification"),
-                                  "demo": True})
+                                  "demo": result["demo"]})
     return result

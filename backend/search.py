@@ -84,7 +84,8 @@ SOCIAL_TEMPLATES = {
 
 
 def _client(ua: Optional[str] = None) -> httpx.AsyncClient:
-    return httpx.AsyncClient(
+    from handles import guarded_client
+    return guarded_client(
         timeout=httpx.Timeout(10.0, connect=6.0),
         follow_redirects=True,
         headers={
@@ -455,6 +456,10 @@ async def fetch_page(url: str) -> dict:
         url = "https://" + url
     result = {"ok": False, "status": 0, "url": url, "final_url": url,
               "html": "", "error": None}
+    from handles import is_public_url
+    if not await is_public_url(url):
+        result["error"] = "blocked_internal_address"
+        return result
     try:
         async with _client() as c:
             r = await c.get(url)
@@ -463,7 +468,8 @@ async def fetch_page(url: str) -> dict:
         result["html"] = r.text or ""
         result["ok"] = r.status_code < 400 and len(result["html"]) > 200
     except Exception as exc:
-        result["error"] = str(exc)[:200]
+        result["error"] = ("blocked_internal_address" if "blocked_internal_address" in str(exc)
+                           else str(exc)[:200])
     return result
 
 
@@ -589,6 +595,9 @@ def parse_page(html: str, base_url: str) -> dict:
 async def probe_url(url: str) -> dict:
     if not url.startswith(("http://", "https://")):
         url = "https://" + url
+    from handles import is_public_url
+    if not await is_public_url(url):
+        return {"ok": False, "status": 0, "final_url": url, "error": "blocked_internal_address"}
     try:
         async with _client() as c:
             try:

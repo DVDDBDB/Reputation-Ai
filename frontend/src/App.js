@@ -25,6 +25,8 @@ import CompanyProfile from "@/pages/CompanyProfile";
 import Inbox from "@/pages/Inbox";
 import SEO from "@/pages/SEO";
 import Presence from "@/pages/Presence";
+import Landing from "@/marketing/Landing";
+import { Privacy, Terms, DataDeletion } from "@/marketing/Legal";
 import { Loader2 } from "lucide-react";
 
 function ProtectedShell() {
@@ -39,6 +41,19 @@ function ProtectedShell() {
     if (user.role === "super_admin") return <Navigate to="/admin" replace />;
     if (businesses.length === 0) return <Navigate to="/onboarding" replace />;
     return <Layout />;
+}
+
+// "/" is the public website for visitors and the dashboard for signed-in users.
+function HomeGate() {
+    const { user, bootstrapping } = useApp();
+    if (bootstrapping)
+        return (
+            <div className="min-h-screen flex items-center justify-center bg-[#090d16]">
+                <Loader2 className="h-6 w-6 animate-spin text-indigo-400" />
+            </div>
+        );
+    if (!user) return <Landing />;
+    return <Navigate to={user.role === "super_admin" ? "/admin" : "/dashboard"} replace />;
 }
 
 function AuthedOnly({ children }) {
@@ -91,8 +106,11 @@ function Router() {
                     </SuperAdminOnly>
                 }
             />
-            <Route path="/" element={<ProtectedShell />}>
-                <Route index element={<Navigate to="/dashboard" replace />} />
+            <Route path="/" element={<HomeGate />} />
+            <Route path="/privacy" element={<Privacy />} />
+            <Route path="/terms" element={<Terms />} />
+            <Route path="/data-deletion" element={<DataDeletion />} />
+            <Route element={<ProtectedShell />}>
                 <Route path="dashboard" element={<Home />} />
                 <Route path="presence" element={<Presence />} />
                 <Route path="ai-manager" element={<AIManager />} />

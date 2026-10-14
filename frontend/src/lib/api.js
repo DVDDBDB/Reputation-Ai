@@ -200,6 +200,8 @@ export const api = {
         client.get(`/businesses/${id}/comment-moderation`).then((r) => r.data),
     updateCommentModeration: (id, rules) =>
         client.put(`/businesses/${id}/comment-moderation`, { rules }).then((r) => r.data),
+    setLiveAutoModeration: (id, live_auto) =>
+        client.put(`/businesses/${id}/comment-moderation`, { live_auto }).then((r) => r.data),
 
     integrations: (id) =>
         client.get(`/businesses/${id}/integrations`).then((r) => r.data),
@@ -277,6 +279,12 @@ export const api = {
         client.post(`/businesses/${id}/google/${provider}/verify`).then((r) => r.data),
     googleDisconnect: (id, provider) =>
         client.post(`/businesses/${id}/google/${provider}/disconnect`).then((r) => r.data),
+    dataDeletionStatus: (code) =>
+        client.get("/instagram/data-deletion/status", { params: { code } }).then((r) => r.data),
+    googleInsights: (id) =>
+        client.get(`/businesses/${id}/google/insights`).then((r) => r.data),
+    googleSelect: (id, provider, value) =>
+        client.put(`/businesses/${id}/google/${provider}/select`, { value }).then((r) => r.data),
 
     // Phase 8 — AEO / GEO / AI Visibility / Competitors
     competitorsList: (id) =>

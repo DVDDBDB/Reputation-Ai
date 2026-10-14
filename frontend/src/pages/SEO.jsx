@@ -9,6 +9,7 @@ import {
     HelpCircle, Users, Plus, Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import GoogleConnections, { useGoogleOAuthReturn } from "@/components/GoogleConnections";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import {
@@ -58,6 +59,8 @@ export default function SEO() {
         } catch (e) { /* ignore */ }
     };
     useEffect(() => { load(); }, [currentBusiness?.id]); // eslint-disable-line
+    // Returning from Google's consent screen (?code&state) finishes the connection.
+    useGoogleOAuthReturn(currentBusiness?.id, load);
 
     const startScan = async (kind) => {
         if (!currentBusiness) return;
@@ -162,7 +165,7 @@ export default function SEO() {
                 </div>
             )}
 
-            {google && <GoogleConnectionPanel google={google} businessId={currentBusiness?.id} onChange={load} />}
+            {google && <GoogleConnections google={google} businessId={currentBusiness?.id} onChange={load} />}
 
             {!scan ? (
                 <div className="surface rounded-2xl p-12 text-center text-slate-400" data-testid="seo-empty">
@@ -1002,43 +1005,3 @@ function HistoryList({ history }) {
     );
 }
 
-function GoogleConnectionPanel({ google, businessId, onChange }) {
-    return (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3" data-testid="google-connections">
-            {["gsc", "ga4"].map((prov) => {
-                const s = google[prov] || {};
-                const label = prov === "gsc" ? "Google Search Console" : "Google Analytics 4";
-                const connected = s.status === "connected";
-                return (
-                    <div key={prov} data-testid={`google-panel-${prov}`}
-                         className="surface rounded-2xl p-4 flex items-start gap-3">
-                        <div className={`h-8 w-8 rounded-xl border flex items-center justify-center shrink-0 ${connected ? "border-emerald-500/30 bg-emerald-500/10" : "border-white/10 bg-white/5"}`}>
-                            <Search className={`h-4 w-4 ${connected ? "text-emerald-300" : "text-slate-400"}`} />
-                        </div>
-                        <div className="flex-1 min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
-                                <span className="text-sm font-semibold text-slate-100">{label}</span>
-                                <Badge variant="outline" className={connected
-                                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
-                                    : "border-white/10 text-slate-400"}
-                                    data-testid={`google-status-${prov}`}>
-                                    {connected ? "Live" : "Not connected"}
-                                </Badge>
-                            </div>
-                            <div className="text-[11px] text-slate-400 mt-1">{s.honesty_label}</div>
-                            {!google.configured && (
-                                <div className="mt-2 text-[10px] text-amber-200 flex items-start gap-1.5">
-                                    <Info className="h-3 w-3 mt-0.5 shrink-0" />
-                                    Set GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET env vars, then reload.
-                                </div>
-                            )}
-                            {s.verification_error && (
-                                <div className="mt-2 text-[10px] text-rose-200">Meta reported: {s.verification_error}</div>
-                            )}
-                        </div>
-                    </div>
-                );
-            })}
-        </div>
-    );
-}

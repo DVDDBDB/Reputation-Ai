@@ -431,10 +431,12 @@ async def execute_tool(
 
     if tool_name == "get_kpis":
         weeks = min(int(args.get("weeks", 8)), 26)
+        # Newest N weeks, returned oldest → newest for readable trends.
         cursor = db.kpi_points.find(
             {"tenant_id": tenant_id, "business_id": business_id}, {"_id": 0}
-        ).sort("week_start", 1).limit(weeks)
+        ).sort("week_start", -1).limit(weeks)
         rows = await cursor.to_list(length=weeks)
+        rows.reverse()
         return {"kpis": rows}
 
     if tool_name == "get_complaint_patterns":
@@ -618,6 +620,12 @@ async def run_chat(
         "claim lists. Keep responses to 3-5 short sentences."
     )
     chat = _chat(session_id, system).with_tools(TOOL_SCHEMAS, tool_choice="auto")
+    # Earlier turns of this conversation (the current message is the last item).
+    prior = [m for m in (history or [])[:-1] if m.get("role") in ("user", "assistant")
+             and isinstance(m.get("content"), str) and m["content"].strip()][-10:]
+    if prior and isinstance(getattr(chat, "messages", None), list):
+        for m in prior:
+            chat.messages.append({"role": m["role"], "content": m["content"][:2000]})
 
     action_cards: list[dict] = []
     try:

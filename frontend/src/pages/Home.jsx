@@ -76,6 +76,7 @@ export default function Home() {
     const [regen, setRegen] = useState(false);
     const [alerts, setAlerts] = useState([]);
     const [monBusy, setMonBusy] = useState(false);
+    const [presence, setPresence] = useState(null);
 
     const monitoringEnabled = featureFlags?.monitoring !== false;
     // Derive unread from alerts state so dismiss + refetch never race.
@@ -85,27 +86,29 @@ export default function Home() {
         if (!currentBusiness) return;
         setLoading(true);
         try {
-            const promises = [
+            // Each panel loads independently: a module switched off by an admin
+            // (403) or a slow endpoint must not blank the whole dashboard.
+            const [br, kp, ap, al, pr] = await Promise.allSettled([
                 api.briefing(currentBusiness.id),
                 api.kpis(currentBusiness.id),
-                api.approvals(currentBusiness.id, "pending"),
-            ];
-            if (monitoringEnabled) {
-                promises.push(api.alerts(currentBusiness.id, { limit: 10 }));
+                featureFlags?.approvals === false
+                    ? Promise.resolve({ approvals: [] })
+                    : api.approvals(currentBusiness.id, "pending"),
+                monitoringEnabled
+                    ? api.alerts(currentBusiness.id, { limit: 10 })
+                    : Promise.resolve({ alerts: [] }),
+                api.presenceLatest(currentBusiness.id),
+            ]);
+            const val = (r) => (r.status === "fulfilled" ? r.value : null);
+            setBriefing(val(br)?.briefing || null);
+            setKpis(val(kp)?.kpis || []);
+            setOpenComplaints(val(kp)?.open_complaints || 0);
+            setPendingApprovals(val(ap)?.approvals?.length || 0);
+            setAlerts(val(al)?.alerts || []);
+            setPresence(val(pr)?.analysis || null);
+            if (br.status === "rejected" && kp.status === "rejected") {
+                toast.error("Couldn't load your dashboard.");
             }
-            const results = await Promise.all(promises);
-            const [{ briefing: b }, { kpis: k, open_complaints }, { approvals }] =
-                results;
-            setBriefing(b);
-            setKpis(k || []);
-            setOpenComplaints(open_complaints || 0);
-            setPendingApprovals(approvals?.length || 0);
-            if (monitoringEnabled) {
-                const alertData = results[3];
-                setAlerts(alertData?.alerts || []);
-            }
-        } catch (e) {
-            toast.error("Couldn't load your dashboard.");
         } finally {
             setLoading(false);
         }
@@ -165,7 +168,7 @@ export default function Home() {
 
     return (
         <div className="max-w-7xl mx-auto space-y-8 fade-in" data-testid="home-page">
-            <div className="flex items-end justify-between gap-6">
+            <div className="flex items-end justify-between gap-4 flex-wrap">
                 <div>
                     <div className="label-eyebrow text-indigo-300">
                         Daily briefing · {new Date().toLocaleDateString(undefined, {
@@ -174,7 +177,7 @@ export default function Home() {
                             day: "numeric",
                         })}
                     </div>
-                    <h1 className="mt-2 text-4xl font-extrabold text-slate-50 tracking-tight">
+                    <h1 className="mt-2 text-3xl sm:text-4xl font-extrabold text-slate-50 tracking-tight">
                         Good morning
                         {currentBusiness ? ` — ${currentBusiness.name}` : ""}
                     </h1>
@@ -199,7 +202,7 @@ export default function Home() {
             </div>
 
             {/* KPI grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+            <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
                 <KpiCard
                     testid="kpi-card-rating"
                     label="Rating"
@@ -240,6 +243,59 @@ export default function Home() {
                     icon={ShieldAlert}
                     accent={openComplaints > 0 ? "rose" : "emerald"}
                 />
+            </div>
+
+            {/* Online presence */}
+            <div
+                className="surface rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center gap-4"
+                data-testid="home-presence-card"
+            >
+                <div className="h-12 w-12 shrink-0 rounded-xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-cyan-300">
+                    <Radar className="h-5 w-5" />
+                </div>
+                <div className="flex-1 min-w-0">
+                    <div className="label-eyebrow text-cyan-300">Online presence</div>
+                    {presence?.status === "done" ? (
+                        <>
+                            <div className="mt-1 text-lg font-bold text-slate-50 truncate">
+                                {presence.ai?.headline ||
+                                    `${presence.coverage?.found ?? 0} of ${presence.coverage?.total ?? 5} profiles found`}
+                            </div>
+                            <div className="mt-0.5 text-xs text-slate-400">
+                                {presence.coverage?.found ?? 0} of {presence.coverage?.total ?? 5} profiles
+                                found · checked{" "}
+                                {new Date(presence.finished_at || presence.created_at).toLocaleDateString()}
+                            </div>
+                        </>
+                    ) : presence && ["queued", "running"].includes(presence.status) ? (
+                        <div className="mt-1 text-sm text-slate-200 flex items-center gap-2">
+                            <Loader2 className="h-4 w-4 animate-spin" /> Analysis running — your
+                            profiles are being checked now.
+                        </div>
+                    ) : (
+                        <div className="mt-1 text-sm text-slate-300">
+                            {presence?.status === "failed"
+                                ? "The last analysis didn't finish. Run it again to see how you look online."
+                                : "Check how your Google, website, Instagram, Facebook and LinkedIn look to customers."}
+                        </div>
+                    )}
+                </div>
+                {presence?.status === "done" && presence.overall_score != null && (
+                    <div className="text-right shrink-0" data-testid="home-presence-score">
+                        <div className="text-3xl font-extrabold text-slate-50 tracking-tight">
+                            {presence.overall_score}
+                        </div>
+                        <div className="text-[11px] text-slate-400">out of 100</div>
+                    </div>
+                )}
+                <Button
+                    data-testid="home-presence-open"
+                    onClick={() => nav("/presence")}
+                    className="shrink-0 bg-indigo-500 hover:bg-indigo-400 text-white gap-2"
+                >
+                    {presence?.status === "done" ? "View analysis" : "Run analysis"}
+                    <ArrowRight className="h-4 w-4" />
+                </Button>
             </div>
 
             {monitoringEnabled && (

@@ -23,7 +23,7 @@ from cryptography.fernet import Fernet
 from llm_client import LlmChat, UserMessage
 
 from db import Approval, AuditLog, db, iso, new_id, utcnow
-from ai_service import audit, RISK_KEYWORDS
+from ai_service import audit, RISK_KEYWORDS, contains_prohibited, detect_risk
 
 logger = logging.getLogger("locallift.whatsapp")
 
@@ -356,6 +356,7 @@ async def get_connection_public(tenant_id: str, business_id: str) -> dict:
         "meta_quality_rating": doc.get("meta_quality_rating"),
         "verified_at": doc.get("verified_at"),
         "verification_error": doc.get("verification_error"),
+        "app_secret_set": bool(doc.get("app_secret_encrypted") or os.environ.get("META_APP_SECRET")),
         "honesty_label": (
             "Live — WhatsApp Business API connected"
             if doc.get("status") == "connected"
@@ -367,7 +368,7 @@ async def get_connection_public(tenant_id: str, business_id: str) -> dict:
 async def save_credentials(
     tenant_id: str, business_id: str, phone_number_id: str,
     business_account_id: str, access_token: str, display_number: Optional[str],
-    webhook_url_hint: Optional[str] = None,
+    webhook_url_hint: Optional[str] = None, app_secret: Optional[str] = None,
 ) -> dict:
     """Store credentials encrypted. Status stays not_connected until verify."""
     now = utcnow()
@@ -393,6 +394,8 @@ async def save_credentials(
         "meta_quality_rating": None,
         "updated_at": now.isoformat(),
     }
+    if app_secret:
+        doc["app_secret_encrypted"] = encrypt_token(app_secret)
     await db.wa_connections.update_one(
         {"tenant_id": tenant_id, "business_id": business_id},
         {"$set": doc, "$setOnInsert": {"id": new_id("wac"),
@@ -400,6 +403,17 @@ async def save_credentials(
         upsert=True,
     )
     return await get_connection_public(tenant_id, business_id)
+
+
+async def webhook_secret(business_id: str) -> Optional[str]:
+    """Meta app secret used to verify X-Hub-Signature-256 for this business."""
+    doc = await db.wa_connections.find_one({"business_id": business_id}, {"_id": 0})
+    if not doc or not doc.get("app_secret_encrypted"):
+        return None
+    try:
+        return decrypt_token(doc["app_secret_encrypted"])
+    except Exception:
+        return None
 
 
 async def _load_token(tenant_id: str, business_id: str) -> Optional[str]:
@@ -491,6 +505,7 @@ async def disconnect(tenant_id: str, business_id: str) -> dict:
         {"tenant_id": tenant_id, "business_id": business_id},
         {"$set": {"status": "not_connected", "mode": "simulation",
                   "access_token_encrypted": "", "access_token_last4": "",
+                  "app_secret_encrypted": "",
                   "verified_at": None, "verification_error": None,
                   "meta_display_phone_number": None, "meta_quality_rating": None,
                   "updated_at": utcnow().isoformat()}},
@@ -882,6 +897,16 @@ async def process_incoming_message(
             return {"incoming": in_msg, "action": "rule_ignored",
                     "rule": rule_hit, "thread_id": thread["id"]}
 
+    # Safety override: risky topics or banned claims are never sent automatically.
+    safety_reason = None
+    if intent_mode == "AUTOPILOT":
+        risky, reasons = detect_risk(text)
+        banned = contains_prohibited(reply_text or "", memory.get("prohibited_claims", []))
+        if risky or banned:
+            intent_mode = "APPROVAL"
+            safety_reason = (f"Safety override: {', '.join(reasons)}" if risky
+                             else f"Reply mentions a banned claim: {banned}")
+
     if intent_mode == "ESCALATE":
         await db.wa_threads.update_one(
             {"id": thread["id"]},
@@ -909,8 +934,8 @@ async def process_incoming_message(
                 "customer_phone": customer_phone,
                 "incoming_text": text, "is_simulated": is_simulated,
             },
-            reason=(f"WhatsApp intent {analysis['intent']} routed to approval "
-                    f"(rule={rule_hit['title'] if rule_hit else 'default autonomy'})"),
+            reason=safety_reason or (f"WhatsApp intent {analysis['intent']} routed to approval "
+                                     f"(rule={rule_hit['title'] if rule_hit else 'default autonomy'})"),
         )
         await db.approvals.insert_one(appr.to_mongo())
         out_msg = await _insert_message(
@@ -946,8 +971,10 @@ async def process_incoming_message(
 
 
 async def _send_reply(thread: dict, reply_text: str, analysis: dict,
-                      is_simulated: bool, source_autonomy: str) -> dict:
-    """Send the reply — via Meta if live, else record as simulated."""
+                      is_simulated: bool, source_autonomy: str,
+                      require_delivery: bool = False) -> dict:
+    """Send the reply — via Meta if live, else record as simulated.
+    With require_delivery, a failed live send records nothing and returns an error."""
     conn = await db.wa_connections.find_one(
         {"tenant_id": thread["tenant_id"], "business_id": thread["business_id"]},
         {"_id": 0})
@@ -978,6 +1005,8 @@ async def _send_reply(thread: dict, reply_text: str, analysis: dict,
                 delivery_note = f"Meta rejected send: HTTP {r.status_code} — {(r.text or '')[:200]}"
         except Exception as e:
             delivery_note = f"Meta send failed: {e}"
+        if require_delivery and not delivered:
+            return {"error": "send_failed", "delivery_note": delivery_note}
     out_msg = await _insert_message(
         thread, direction="out", author="ai", text=reply_text,
         analysis=analysis, autonomy_action=source_autonomy,
@@ -1023,6 +1052,18 @@ async def staff_reply(tenant_id: str, business_id: str, thread_id: str,
         result["reply"]["author"] = "staff"
         result["reply"]["author_name"] = user_name
     return result
+
+
+async def send_approved_reply(tenant_id: str, business_id: str, thread_id: str,
+                              text: str) -> dict:
+    """Send a reply a human approved in the Approvals inbox."""
+    thread = await db.wa_threads.find_one(
+        {"tenant_id": tenant_id, "business_id": business_id, "id": thread_id}, {"_id": 0})
+    if not thread:
+        return {"error": "thread_not_found"}
+    return await _send_reply(thread, text, {"intent": "approved"},
+                             is_simulated=thread.get("is_simulated", True),
+                             source_autonomy="APPROVED", require_delivery=True)
 
 
 async def return_to_ai(tenant_id: str, business_id: str, thread_id: str,

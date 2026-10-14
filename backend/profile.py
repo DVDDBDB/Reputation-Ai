@@ -6,6 +6,7 @@ the accept endpoint per-field.
 """
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime
 from typing import Any, Optional
@@ -33,9 +34,10 @@ TRISTATE_PLATFORMS = {
     "linkedin": "linkedin_url",
 }
 
+# Provider ids used by integrations_svc / instagram_oauth in db.connections
 CONNECT_PROVIDER = {
-    "website": "website",
-    "google_business": "gbp",
+    "website": "website_cms",
+    "google_business": "google_business_profile",
     "instagram": "instagram",
     "facebook": "facebook",
     "linkedin": "linkedin",
@@ -96,6 +98,26 @@ async def update_profile_field(tenant_id: str, business_id: str,
         {"tenant_id": tenant_id, "id": business_id}, {"_id": 0})
     if not biz:
         return {"error": "not_found"}
+    if value is not None and not isinstance(value, str):
+        return {"error": f"{field} must be text"}
+    value = (value or "").strip() or None
+    # Links go through the same checks onboarding uses (and are canonicalised).
+    import handles as handle_utils
+    link_kind = {"website_url": "website", "google_business_url": "google_business",
+                 "instagram_url": "instagram", "facebook_url": "facebook",
+                 "linkedin_url": "linkedin"}.get(field)
+    extra: dict = {}
+    if value and link_kind:
+        n = handle_utils.normalize(link_kind, value)
+        if not n:
+            label = link_kind.replace("_", " ").title()
+            return {"error": f"That doesn't look like a valid {label} link."}
+        value = (n.get("original") if link_kind == "google_business" and n.get("kind") == "maps_link"
+                 else n["url"])
+        if link_kind == "instagram":
+            extra["instagram_username"] = n.get("handle")
+    elif link_kind == "instagram" and not value:
+        extra["instagram_username"] = None
     reasons = biz.get("discovery_reasons", {}) or {}
     confidence = biz.get("discovery_confidence", {}) or {}
     now = utcnow().isoformat()
@@ -103,12 +125,22 @@ async def update_profile_field(tenant_id: str, business_id: str,
     # Map field back to platform key for confidence bookkeeping
     reverse = {v: k for k, v in TRISTATE_PLATFORMS.items()}
     pkey = reverse.get(field)
-    updates: dict = {field: value, "updated_at": now}
+    updates: dict = {field: value, "updated_at": now, **extra}
     if pkey:
-        confidence[pkey] = "HIGH"
-        reasons[pkey] = "Manually entered/edited by user"
+        confirmed = list(biz.get("confirmed_fields") or [])
+        if value:
+            confidence[pkey] = "HIGH"
+            reasons[pkey] = "Entered by you"
+            if pkey not in confirmed:
+                confirmed.append(pkey)
+        else:
+            confidence.pop(pkey, None)
+            reasons.pop(pkey, None)
+            confirmed = [f for f in confirmed if f != pkey]
         updates["discovery_confidence"] = confidence
         updates["discovery_reasons"] = reasons
+        updates["confirmed_fields"] = confirmed
+        updates["confirmed_by_user"] = True
 
     if field == "google_business_url":
         # A new listing link invalidates the stored Places id.
@@ -294,7 +326,7 @@ async def profile_completeness(tenant_id: str, business_id: str) -> dict:
     platforms.append({
         "platform": "website",
         "label": "Official Website",
-        "connected": "website" in connected,
+        "connected": "website_cms" in connected,
         "checks": website_checks,
     })
 
@@ -329,7 +361,7 @@ async def profile_completeness(tenant_id: str, business_id: str) -> dict:
     platforms.append({
         "platform": "google_business",
         "label": "Google Business Profile",
-        "connected": "gbp" in connected,
+        "connected": "google_business_profile" in connected,
         "checks": gbp_checks,
     })
 
@@ -414,3 +446,82 @@ async def profile_completeness(tenant_id: str, business_id: str) -> dict:
     return {"score": round((ok / max(1, total)) * 100),
             "platforms": platforms,
             "total_checks": total, "passing_checks": ok}
+
+
+# ---------------------------------------------------------------------------
+# "Fix with AI" drafts for profile completeness items
+# ---------------------------------------------------------------------------
+
+FIX_BRIEFS = {
+    "seo_description": ("a 150-160 character meta description for the homepage", 170),
+    "write_description": ("a 150-220 word business description for Google, LinkedIn and the website", 1600),
+    "add_hours": ("opening-hours text in the form 'Mon–Fri: … / Sat: … / Sun: …' with [fill in] where hours are unknown", 300),
+    "add_secondary_category": ("2-3 secondary Google Business Profile categories, one per line, each with a short reason", 500),
+    "request_photos": ("a numbered shot list of 10 photos to add to the Google Business Profile", 900),
+    "write_bio": ("an Instagram bio of at most 150 characters with one emoji and a link-in-bio call to action", 150),
+}
+
+# Where an approved draft is written (None = copy-paste only, no live connector).
+FIX_TARGET_FIELD = {"write_description": "business_description"}
+
+
+def _fallback_fix(fix_kind: str, biz: dict) -> str:
+    name = biz.get("name") or "Our business"
+    cat = (biz.get("business_category") or biz.get("category") or "local business").lower()
+    city = biz.get("city") or "your city"
+    return {
+        "seo_description": f"{name} — trusted {cat} in {city}. See services, opening hours and reviews, and book your visit today."[:160],
+        "write_description": (f"{name} is a {cat} in {city}. [Describe your main services in one or two sentences.] "
+                              "[Say who you serve and what makes you different.] "
+                              "Call or message us to book, or visit us — directions and opening hours are on our Google listing."),
+        "add_hours": "Mon–Fri: [fill in]\nSat: [fill in]\nSun: [fill in]",
+        "add_secondary_category": f"[Secondary category 1] — [why it fits {name}]\n[Secondary category 2] — [why it fits]",
+        "request_photos": ("1. Storefront / entrance in daylight\n2. Reception or waiting area\n3. Main service area\n"
+                           "4. Team photo\n5. Owner or lead professional\n6. Signature service in progress\n"
+                           "7. Product or equipment close-up\n8. Happy customer moment (with consent)\n"
+                           "9. Before / after result\n10. Exterior with signage at night"),
+        "write_bio": f"{cat.title()} in {city} ✨ Book your visit 👇"[:150],
+    }.get(fix_kind, f"[Write the improvement for {name} here]")
+
+
+async def draft_profile_fix(biz: dict, memory: dict, platform: str, item: str,
+                            fix_kind: str) -> dict:
+    """Return {"proposed_value", "source"} — LLM draft, or a fill-in template."""
+    brief, max_len = FIX_BRIEFS.get(fix_kind, (f"an improvement for '{item}'", 800))
+    try:
+        from llm_client import LlmChat, UserMessage
+        system = (
+            "You write short, accurate marketing copy for a small business's online profiles. "
+            "Use ONLY facts in the context; never invent awards, years in business, prices or "
+            "claims. Where a needed fact is missing, write a [fill in] placeholder. Return only "
+            "the text, no quotes or preamble.")
+        ctx = {
+            "task": f"Write {brief} for the {platform} profile item '{item}'.",
+            "business": {k: biz.get(k) for k in ("name", "city", "business_category", "category",
+                                                 "business_description", "website_url", "phone", "address")},
+            "brand_voice": memory.get("brand_voice"), "services": memory.get("services", []),
+            "approved_claims": memory.get("approved_claims", []),
+            "prohibited_claims": memory.get("prohibited_claims", []),
+        }
+        chat = LlmChat(session_id=f"profilefix-{business_key(biz)}", system_message=system)
+        text = (await chat.send_message(UserMessage(text=json.dumps(ctx, default=str)))) or ""
+        text = text.strip().strip('"').strip()
+        if text:
+            return {"proposed_value": text[:max_len + 200], "source": "AI draft"}
+    except Exception as exc:
+        logger.info("profile fix LLM unavailable: %s", exc)
+    return {"proposed_value": _fallback_fix(fix_kind, biz), "source": "Template — fill in the [brackets]"}
+
+
+def business_key(biz: dict) -> str:
+    return str(biz.get("id") or "biz")[-12:]
+
+
+async def apply_profile_fix(tenant_id: str, business_id: str, payload: dict) -> str:
+    """Apply an approved profile fix where we own the data; otherwise label it."""
+    field = FIX_TARGET_FIELD.get(payload.get("fix_kind") or "")
+    value = (payload.get("proposed_value") or "").strip()
+    if field and value:
+        await update_profile_field(tenant_id, business_id, field, value)
+        return "Saved to your company profile"
+    return "Copy-paste ready — paste it into the platform (no live connection)"

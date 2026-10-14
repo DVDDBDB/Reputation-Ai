@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Link } from "react-router-dom";
 import { useApp } from "@/lib/store";
+import BrandMark from "@/components/BrandMark";
 import { Sparkles, ShieldCheck, Loader2, ArrowLeft } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -59,19 +60,9 @@ export default function Register() {
             <div className="hidden lg:flex flex-1 relative overflow-hidden bg-gradient-to-br from-[#0B0F19] via-[#0F1226] to-[#111827]">
                 <div className="absolute inset-0 opacity-40 [background-image:radial-gradient(circle_at_20%_20%,rgba(99,102,241,0.35),transparent_40%),radial-gradient(circle_at_80%_80%,rgba(56,189,248,0.25),transparent_45%)]" />
                 <div className="relative flex flex-col justify-between p-14 z-10">
-                    <div className="flex items-center gap-2">
-                        <div className="h-10 w-10 rounded-xl bg-gradient-to-br from-indigo-500 via-cyan-400 to-emerald-400 flex items-center justify-center text-slate-950 font-black text-xl">
-                            L
-                        </div>
-                        <div>
-                            <div className="font-extrabold text-slate-100 text-xl tracking-tight leading-none">
-                                LocalLift
-                            </div>
-                            <div className="label-eyebrow mt-1">
-                                AI Marketing Manager
-                            </div>
-                        </div>
-                    </div>
+                    <Link to="/">
+                        <BrandMark size="md" />
+                    </Link>
                     <div className="max-w-lg">
                         <div className="label-eyebrow text-indigo-300 mb-3">
                             Sign up · 60 seconds

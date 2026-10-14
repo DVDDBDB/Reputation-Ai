@@ -57,7 +57,8 @@ export default function Inbox() {
         try {
             const r = await api.waThreads(currentBusiness.id, statusFilter || undefined);
             setThreads(r.threads || []);
-            if (!activeId && r.threads?.length) setActiveId(r.threads[0].id);
+            const ids = (r.threads || []).map((t) => t.id);
+            if ((!activeId || !ids.includes(activeId)) && ids.length) setActiveId(ids[0]);
         } catch (e) { /* ignore */ }
     };
 
@@ -68,6 +69,17 @@ export default function Inbox() {
             setThread(r.thread);
         } catch { /* ignore */ }
     };
+
+    // Switching business must drop the previous business's open conversation.
+    const bizRef = useRef(currentBusiness?.id);
+    useEffect(() => {
+        if (bizRef.current !== currentBusiness?.id) {
+            bizRef.current = currentBusiness?.id;
+            setActiveId(null);
+            setThread(null);
+            setStaffMsg("");
+        }
+    }, [currentBusiness?.id]);
 
     useEffect(() => {
         setLoading(true);
